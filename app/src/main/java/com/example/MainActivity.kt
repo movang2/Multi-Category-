@@ -50,6 +50,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        com.example.receivers.ReminderReceiver.stopAlarm(this)
         extractLaunchIntent(intent)
     }
 
@@ -79,7 +80,7 @@ class MainActivity : ComponentActivity() {
             )
             wakeLock?.acquire(1000)
             wakeLock?.release()
-            com.example.receivers.ReminderReceiver.stopAlarm()
+            com.example.receivers.ReminderReceiver.stopAlarm(this)
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -111,21 +112,16 @@ class MainActivity : ComponentActivity() {
             wakeLock?.release()
 
             enableEdgeToEdge()
-            com.example.receivers.ReminderReceiver.stopAlarm()
+            com.example.receivers.ReminderReceiver.stopAlarm(this)
         } catch (e: Exception) {
             e.printStackTrace()
         }
 
-        // Prompt initial runtime permissions for Android 13+ Notifications & Recording
+        // Không tự động bật popup xin quyền thông báo khi vừa mở app để tránh làm phiền và không làm lộ màn hình khóa
         try {
             val permissionsToRequest = mutableListOf<String>()
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 permissionsToRequest.add(Manifest.permission.RECORD_AUDIO)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                    permissionsToRequest.add(Manifest.permission.POST_NOTIFICATIONS)
-                }
             }
             if (permissionsToRequest.isNotEmpty()) {
                 requestPermissionLauncher.launch(permissionsToRequest.toTypedArray())

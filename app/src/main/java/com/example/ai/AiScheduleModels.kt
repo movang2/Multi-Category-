@@ -40,7 +40,7 @@ data class AiRotationPlan(
     val cycleWeeks: Int = 2,
     val description: String = "",
     val weeks: List<AiRotationWeek>,
-    val switchTime: String = "06:00"
+    val switchTime: String = "07:30"
 )
 
 data class AiScheduleResponse(

@@ -224,7 +224,7 @@ class AiScheduleService {
                     val rObj = planJson.getJSONObject("rotationPlan")
                     val title = rObj.optString("title", "Chu kỳ xoay ca")
                     val cycleWeeks = rObj.optInt("cycleWeeks", 2)
-                    val switchTime = rObj.optString("switchTime", "06:00")
+                    val switchTime = rObj.optString("switchTime", "07:30")
                     val desc = rObj.optString("description", "")
                     val weeksArr = rObj.optJSONArray("weeks")
                     val weeksList = mutableListOf<AiRotationWeek>()
@@ -696,7 +696,7 @@ class AiScheduleService {
             val msg = "Tôi đã lập kế hoạch chu kỳ xoay ca 2 tuần tuần hoàn theo đúng yêu cầu:\n" +
                     "• Tuần 1: Thứ 2 đến Thứ 6 tự động bắt đầu 'ca ngày', Thứ 7 & CN tự động bật 'ngày nghỉ'.\n" +
                     "• Tuần 2: Thứ 2 đến Thứ 6 tự động bắt đầu 'ca đêm', Thứ 7 & CN tự động bật 'ngày nghỉ'.\n" +
-                    "• Chu kỳ tự động tuần hoàn giữa 2 tuần, đổi ca vào 06:00 sáng mỗi ngày.\n\n" +
+                    "• Chu kỳ tự động tuần hoàn giữa 2 tuần theo giờ bắt đầu chuẩn: Ca ngày (07:30) và Ca đêm (19:00).\n\n" +
                     "Bạn hãy kiểm tra bảng kế hoạch bên dưới và nhấn 'Áp dụng chu kỳ xoay ca' để kích hoạt ngay!"
             return AiScheduleResponse(msg, null, rotPlan)
         }

@@ -150,12 +150,17 @@ fun MainScreen(
 
     var fullScreenImageUri: String? by remember { mutableStateOf(null) }
 
-    // --- Quyền tự động hóa ca làm (Tự mở app & Khóa máy đi ngủ khi mở app) ---
+    // --- Quyền tự động hóa ca làm & Không làm phiền (DND) ---
     var canDrawOverlays by remember { mutableStateOf(viewModel.canDrawOverlays(context)) }
     var isAdminActive by remember { mutableStateOf(viewModel.isDeviceAdminActive(context)) }
+    var isDndGranted by remember { mutableStateOf(viewModel.isNotificationPolicyAccessGranted(context)) }
+    var hideLockscreenNotifications by remember {
+        val prefs = context.getSharedPreferences("notes_app_prefs", Context.MODE_PRIVATE)
+        mutableStateOf(prefs.getBoolean("hide_lockscreen_notifications", true))
+    }
     var userDismissedStartupDialog by rememberSaveable { mutableStateOf(false) }
     var showStartupAutomationPermissionsDialog by rememberSaveable {
-        mutableStateOf(!viewModel.canDrawOverlays(context) || !viewModel.isDeviceAdminActive(context))
+        mutableStateOf(!viewModel.isNotificationPolicyAccessGranted(context) || !viewModel.canDrawOverlays(context) || !viewModel.isDeviceAdminActive(context))
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -164,6 +169,9 @@ fun MainScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 canDrawOverlays = viewModel.canDrawOverlays(context)
                 isAdminActive = viewModel.isDeviceAdminActive(context)
+                isDndGranted = viewModel.isNotificationPolicyAccessGranted(context)
+                val prefs = context.getSharedPreferences("notes_app_prefs", Context.MODE_PRIVATE)
+                hideLockscreenNotifications = prefs.getBoolean("hide_lockscreen_notifications", true)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -303,15 +311,15 @@ fun MainScreen(
 
                     item {
                         NavigationDrawerItem(
-                            icon = { Icon(Icons.Default.Security, contentDescription = "Quyền tự động hóa", tint = Color(0xFF38BDF8)) },
+                            icon = { Icon(Icons.Default.Security, contentDescription = "Quyền & Âm thanh", tint = Color(0xFF38BDF8)) },
                             label = {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Quyền tự động hóa", fontWeight = FontWeight.SemiBold)
-                                    if (canDrawOverlays && isAdminActive) {
+                                    Text("Quyền & Âm thanh", fontWeight = FontWeight.SemiBold)
+                                    if (canDrawOverlays && isAdminActive && isDndGranted) {
                                         Text("✓ Đủ quyền", fontSize = 10.sp, color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
                                     } else {
                                         Text("⚠️ Cần cấp", fontSize = 10.sp, color = Color(0xFFFBBF24), fontWeight = FontWeight.Bold)
@@ -1059,11 +1067,25 @@ fun MainScreen(
         }
     }
 
-    // 5. DIALOG YÊU CẦU CẤP QUYỀN TỰ ĐỘNG HÓA KHI MỞ APP (MỞ APP VÀ KHÓA MÁY ĐI NGỦ)
+    // 5. DIALOG YÊU CẦU CẤP QUYỀN KHÔNG LÀM PHIỀN (DND) & TỰ ĐỘNG HÓA KHI MỞ APP
     if (showStartupAutomationPermissionsDialog && !userDismissedStartupDialog) {
         AutomationPermissionsStartupDialog(
             canDrawOverlays = canDrawOverlays,
             isAdminActive = isAdminActive,
+            isDndGranted = isDndGranted,
+            hideLockscreenNotifications = hideLockscreenNotifications,
+            onToggleHideLockscreen = { newValue ->
+                hideLockscreenNotifications = newValue
+                val prefs = context.getSharedPreferences("notes_app_prefs", Context.MODE_PRIVATE)
+                prefs.edit().putBoolean("hide_lockscreen_notifications", newValue).apply()
+            },
+            onGrantDnd = {
+                try {
+                    context.startActivity(viewModel.getNotificationPolicyAccessIntent())
+                } catch (e: Exception) {
+                    Toast.makeText(context, "Không thể mở cài đặt Không làm phiền", Toast.LENGTH_SHORT).show()
+                }
+            },
             onGrantOverlay = {
                 try {
                     context.startActivity(viewModel.getOverlayPermissionIntent(context))
@@ -1087,12 +1109,16 @@ fun MainScreen(
 }
 
 // ======================================================================
-// DIALOG HỎI CẤP QUYỀN TỰ ĐỘNG HÓA KHI MỞ APP (MỞ APP & ĐI NGỦ)
+// DIALOG HỎI CẤP QUYỀN KHÔNG LÀM PHIỀN & TỰ ĐỘNG HÓA KHI MỞ APP
 // ======================================================================
 @Composable
 fun AutomationPermissionsStartupDialog(
     canDrawOverlays: Boolean,
     isAdminActive: Boolean,
+    isDndGranted: Boolean,
+    hideLockscreenNotifications: Boolean,
+    onToggleHideLockscreen: (Boolean) -> Unit,
+    onGrantDnd: () -> Unit,
     onGrantOverlay: () -> Unit,
     onGrantAdmin: () -> Unit,
     onDismiss: () -> Unit
@@ -1128,19 +1154,19 @@ fun AutomationPermissionsStartupDialog(
                         modifier = Modifier.size(44.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Text("⚡", fontSize = 22.sp)
+                            Text("🔔", fontSize = 22.sp)
                         }
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Cấp quyền Tự động hóa",
+                            text = "Quyền ứng dụng & Âm thanh",
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White
                         )
                         Text(
-                            text = "Mở app & Tắt máy đi ngủ ca làm",
+                            text = "Không làm phiền • Ẩn màn hình khóa",
                             fontSize = 12.sp,
                             color = Color(0xFF94A3B8)
                         )
@@ -1161,7 +1187,7 @@ fun AutomationPermissionsStartupDialog(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 Text(
-                    text = "Để 2 tính năng tự động mở app và khóa máy tắt màn hình hoạt động chính xác khi đến giờ đã cài đặt, bạn vui lòng cấp 2 quyền hệ thống dưới đây:",
+                    text = "Để các tính năng đổi âm thanh và tự động hóa theo ca làm hoạt động chuẩn xác, bạn có thể thiết lập các quyền hệ thống dưới đây:",
                     fontSize = 12.sp,
                     color = Color(0xFFCBD5E1),
                     lineHeight = 17.sp
@@ -1170,7 +1196,146 @@ fun AutomationPermissionsStartupDialog(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 // ==========================================
-                // QUYỀN 1: MỞ APP KHI ĐẾN THỜI GIAN ĐÃ CÀI
+                // QUYỀN 1: QUYỀN KHÔNG LÀM PHIỀN (DND)
+                // ==========================================
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isDndGranted) Color(0xFF064E3B).copy(alpha = 0.4f) else Color(0xFF1E293B)
+                    ),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isDndGranted) Color(0xFF10B981) else Color(0xFF818CF8).copy(alpha = 0.6f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("🔕", fontSize = 18.sp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "1. Cấp quyền Không làm phiền (DND)",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDndGranted) Color(0xFF6EE7B7) else Color(0xFFA5B4FC)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Quyền 'Truy cập Không làm phiền' (Do Not Disturb): Cho phép ứng dụng tự động đổi âm thanh điện thoại sang Im lặng / Rung / Chuông theo từng mốc giờ ca làm việc mà không cần bạn chỉnh thủ công.",
+                            fontSize = 11.sp,
+                            color = Color(0xFF94A3B8),
+                            lineHeight = 15.sp
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        if (isDndGranted) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0xFF047857).copy(alpha = 0.35f),
+                                border = BorderStroke(1.dp, Color(0xFF10B981))
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = Color(0xFF34D399),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "✓ Đã cấp quyền Không làm phiền",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF6EE7B7)
+                                    )
+                                }
+                            }
+                        } else {
+                            Button(
+                                onClick = onGrantDnd,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Cấp quyền: Cho phép Không làm phiền", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // ==========================================
+                // MỤC 2: BẢO MẬT: ẨN THÔNG BÁO MÀN HÌNH KHÓA
+                // ==========================================
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (hideLockscreenNotifications) Color(0xFF064E3B).copy(alpha = 0.3f) else Color(0xFF1E293B)
+                    ),
+                    border = BorderStroke(
+                        1.dp,
+                        if (hideLockscreenNotifications) Color(0xFF10B981).copy(alpha = 0.8f) else Color(0xFF475569)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("🔒", fontSize = 18.sp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "2. Ẩn thông báo trên màn hình khóa",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (hideLockscreenNotifications) Color(0xFF6EE7B7) else Color.White
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Mặc định ứng dụng TỰ ĐỘNG ẨN toàn bộ nội dung lời nhắc trên màn hình khóa để bảo vệ sự riêng tư tuyệt đối. Khi mở máy hoặc trên đồng hồ Mi Band, chuông và rung vẫn phát đầy đủ 100%.",
+                            fontSize = 11.sp,
+                            color = Color(0xFF94A3B8),
+                            lineHeight = 15.sp
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (hideLockscreenNotifications) "✓ Đang ẩn khỏi màn hình khóa" else "Hiện trên màn hình khóa",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (hideLockscreenNotifications) Color(0xFF34D399) else Color(0xFFCBD5E1)
+                            )
+                            Switch(
+                                checked = hideLockscreenNotifications,
+                                onCheckedChange = onToggleHideLockscreen
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // ==========================================
+                // QUYỀN 3: MỞ APP KHI ĐẾN THỜI GIAN ĐÃ CÀI
                 // ==========================================
                 Card(
                     shape = RoundedCornerShape(14.dp),
@@ -1191,7 +1356,7 @@ fun AutomationPermissionsStartupDialog(
                             Text("📱", fontSize = 18.sp)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "1. Tự mở ứng dụng khi đến giờ",
+                                text = "3. Tự mở ứng dụng khi đến giờ",
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = if (canDrawOverlays) Color(0xFF6EE7B7) else Color(0xFFA5B4FC)
@@ -1235,7 +1400,7 @@ fun AutomationPermissionsStartupDialog(
                         } else {
                             Button(
                                 onClick = onGrantOverlay,
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -1250,7 +1415,7 @@ fun AutomationPermissionsStartupDialog(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 // ==========================================
-                // QUYỀN 2: KHÓA MÀN HÌNH & TẮT MÁY ĐI NGỦ
+                // QUYỀN 4: KHÓA MÀN HÌNH & TẮT MÁY ĐI NGỦ
                 // ==========================================
                 Card(
                     shape = RoundedCornerShape(14.dp),
@@ -1271,7 +1436,7 @@ fun AutomationPermissionsStartupDialog(
                             Text("🌙", fontSize = 18.sp)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "2. Khóa màn hình & Tắt máy đi ngủ",
+                                text = "4. Khóa màn hình & Tắt máy đi ngủ",
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = if (isAdminActive) Color(0xFF6EE7B7) else Color(0xFFFDE68A)
@@ -1330,8 +1495,8 @@ fun AutomationPermissionsStartupDialog(
                 Spacer(modifier = Modifier.height(18.dp))
 
                 // Bottom actions
-                val bothGranted = canDrawOverlays && isAdminActive
-                if (bothGranted) {
+                val allDone = isDndGranted && canDrawOverlays && isAdminActive
+                if (allDone) {
                     Button(
                         onClick = onDismiss,
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
@@ -1342,7 +1507,7 @@ fun AutomationPermissionsStartupDialog(
                     ) {
                         Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("✓ Hoàn tất (Đã đủ 2 quyền)", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text("✓ Hoàn tất (Đã thiết lập xong)", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
                 } else {
                     Row(
@@ -1363,17 +1528,19 @@ fun AutomationPermissionsStartupDialog(
 
                         Button(
                             onClick = {
-                                if (!canDrawOverlays) onGrantOverlay()
+                                if (!isDndGranted) onGrantDnd()
+                                else if (!canDrawOverlays) onGrantOverlay()
                                 else if (!isAdminActive) onGrantAdmin()
+                                else onDismiss()
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1.5f)
                                 .height(42.dp)
                         ) {
                             Text(
-                                if (!canDrawOverlays) "Cấp quyền mở app" else "Cấp quyền khóa máy",
+                                if (!isDndGranted) "Cấp quyền DND" else if (!canDrawOverlays) "Cấp quyền mở app" else "Cấp quyền khóa máy",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )

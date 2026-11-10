@@ -399,8 +399,13 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
         }
     }
 
-    fun triggerTestNotification(context: Context, title: String = "Nhắc nhở ca làm việc", message: String = "Ứng dụng vừa gửi thông báo thử nghiệm thành công trên Android!") {
-        ReminderReceiver.sendNotificationNow(context, title, message)
+    fun triggerTestNotification(
+        context: Context,
+        title: String = "Nhắc nhở ca làm việc",
+        message: String = "Ứng dụng vừa gửi thông báo thử nghiệm thành công trên Android!",
+        hasLoudAlarm: Boolean = false
+    ) {
+        ReminderReceiver.sendNotificationNow(context, title, message, hasLoudAlarm)
     }
 
     fun clearReminder(context: Context, note: Note) {
@@ -633,7 +638,31 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
             if (station != null) repository.getHandoversForStation(station.id) else flowOf(emptyList())
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    private val prefsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == "started_station_ids" || key == "is_shift_started" || key == "selected_station_id" || key == "active_shift_time") {
+            reloadShiftStateFromPrefs()
+        }
+    }
+
+    fun reloadShiftStateFromPrefs() {
+        val rawStarted = prefs?.getStringSet("started_station_ids", null)?.toSet() ?: emptySet()
+        val filtered = rawStarted.filter { it !in legacyStationIds }.toSet()
+        startedStationIds.value = filtered
+        isShiftStarted.value = filtered.isNotEmpty()
+        val selId = prefs?.getString("selected_station_id", null)?.takeIf { it !in legacyStationIds }
+        if (selId != null) {
+            selectedStationId.value = selId
+        }
+        val actTime = prefs?.getString("active_shift_time", "08:00 - 20:00") ?: "08:00 - 20:00"
+        activeShiftTime.value = actTime
+    }
+
     init {
+        try {
+            prefs?.registerOnSharedPreferenceChangeListener(prefsListener)
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
         viewModelScope.launch {
             try {
                 allShiftStations.collect { stations ->
@@ -654,6 +683,15 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
             } catch (e: Exception) {
                 e.printStackTrace()
             }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        try {
+            prefs?.unregisterOnSharedPreferenceChangeListener(prefsListener)
+        } catch (e: Exception) {
+            e.printStackTrace()
         }
     }
 
@@ -1046,12 +1084,12 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
         shiftRotationConfig.value = ShiftRotationManager.loadConfig(context)
     }
 
-    fun saveShiftRotationConfig(context: Context, config: ShiftRotationConfig) {
+    fun saveShiftRotationConfig(context: Context, config: ShiftRotationConfig, forceNow: Boolean = false) {
         viewModelScope.launch {
             ShiftRotationManager.saveConfig(context, config)
             shiftRotationConfig.value = config
             if (config.isEnabled) {
-                val result = ShiftRotationManager.applyRotationForToday(context)
+                val result = ShiftRotationManager.applyRotationForToday(context, forceImmediate = forceNow)
                 if (result.first != null) {
                     val newSet = setOf(result.first!!.id)
                     startedStationIds.value = newSet
@@ -1064,6 +1102,24 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
                         ?.apply()
                 }
             }
+        }
+    }
+
+    fun forceApplyRotationToday(context: Context) {
+        viewModelScope.launch {
+            val result = ShiftRotationManager.applyRotationForToday(context, forceImmediate = true)
+            if (result.first != null) {
+                val newSet = setOf(result.first!!.id)
+                startedStationIds.value = newSet
+                selectedStationId.value = result.first!!.id
+                isShiftStarted.value = true
+                prefs?.edit()
+                    ?.putStringSet("started_station_ids", HashSet(newSet))
+                    ?.putBoolean("is_shift_started", true)
+                    ?.putString("selected_station_id", result.first!!.id)
+                    ?.apply()
+            }
+            android.widget.Toast.makeText(context, result.second, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -1115,8 +1171,10 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
                 isEnabled = true,
                 cycleWeeks = plan.cycleWeeks,
                 anchorMondayMillis = currentMonday,
-                switchTimeStr = "06:00",
+                switchTimeStr = "07:30",
                 notifyOnSwitch = true,
+                notifyOnlyOnShiftChange = true,
+                stationStartTimes = mapOf("ca ngày" to "07:30", "ca đêm" to "19:00"),
                 assignments = assignments
             )
 
@@ -1211,6 +1269,26 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
 
             if (startShiftImmediately && !isAlreadyStarted) {
                 startShiftForStation(stationId, "Lịch trình AI", context)
+            }
+        }
+    }
+    fun insertStationDirect(name: String, icon: String = "🏭", description: String = "Ca làm việc") {
+        viewModelScope.launch {
+            val existing = repository.getAllShiftStationsDirect().find { it.name.trim().equals(name.trim(), ignoreCase = true) }
+            if (existing == null) {
+                val newId = "station_" + java.util.UUID.randomUUID().toString().take(8)
+                val st = ShiftStation(
+                    id = newId,
+                    name = name,
+                    icon = icon,
+                    description = description,
+                    qrCode = "STATION_${newId.take(8)}"
+                )
+                repository.insertStation(st)
+                if (selectedStationId.value == null) {
+                    selectedStationId.value = newId
+                    prefs?.edit()?.putString("selected_station_id", newId)?.apply()
+                }
             }
         }
     }

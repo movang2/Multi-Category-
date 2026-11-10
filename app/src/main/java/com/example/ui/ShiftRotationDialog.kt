@@ -7,8 +7,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -30,6 +28,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ShiftDayAssignment
 import com.example.data.ShiftRotationConfig
 import com.example.data.ShiftStation
+import com.example.data.ShiftTask
 import com.example.utils.ShiftRotationManager
 import java.util.Calendar
 import java.util.Locale
@@ -43,12 +42,44 @@ fun ShiftRotationDialog(
     val context = LocalContext.current
     val currentConfig by viewModel.shiftRotationConfig.collectAsStateWithLifecycle()
     val stations by viewModel.allShiftStations.collectAsStateWithLifecycle()
+    val allTasks by viewModel.allShiftTasks.collectAsStateWithLifecycle()
 
     var isEnabled by remember { mutableStateOf(currentConfig.isEnabled) }
     var cycleWeeks by remember { mutableStateOf(currentConfig.cycleWeeks) }
-    var switchTimeStr by remember { mutableStateOf(currentConfig.switchTimeStr) }
+    var switchTimeStr by remember { mutableStateOf(currentConfig.switchTimeStr.ifBlank { "07:30" }) }
     var notifyOnSwitch by remember { mutableStateOf(currentConfig.notifyOnSwitch) }
+    var notifyOnlyOnShiftChange by remember { mutableStateOf(currentConfig.notifyOnlyOnShiftChange) }
     var anchorMondayMillis by remember { mutableStateOf(currentConfig.anchorMondayMillis) }
+
+    // Map giờ bắt đầu cho từng ca: {"ca ngày": "07:30", "ca đêm": "19:00"}
+    val stationStartTimesMap = remember(currentConfig, stations) {
+        val map = mutableStateMapOf<String, String>()
+        map.putAll(currentConfig.stationStartTimes)
+
+        // Tự động gán giờ mặc định thông minh nếu chưa có
+        stations.forEach { st ->
+            val clean = st.name.trim().lowercase(Locale.getDefault())
+            if (!map.containsKey(st.name)) {
+                val matchedKey = map.keys.find { it.trim().lowercase(Locale.getDefault()) == clean }
+                if (matchedKey != null) {
+                    map[st.name] = map[matchedKey] ?: "07:30"
+                } else {
+                    // Tìm việc sớm nhất
+                    val earliest = allTasks.filter { it.stationId == st.id && it.timeScheduled.isNotBlank() }
+                        .mapNotNull { ShiftRotationManager.parseTimeToMinutes(it.timeScheduled) }
+                        .minOrNull()
+                    if (earliest != null) {
+                        map[st.name] = ShiftRotationManager.formatMinutesToTime(earliest)
+                    } else if (clean.contains("đêm") || clean.contains("tối")) {
+                        map[st.name] = "19:00"
+                    } else {
+                        map[st.name] = "07:30"
+                    }
+                }
+            }
+        }
+        map
+    }
 
     val defaultStation1 = stations.firstOrNull()?.name ?: "Nghỉ"
     val defaultStation2 = stations.getOrNull(1)?.name ?: defaultStation1
@@ -56,22 +87,20 @@ fun ShiftRotationDialog(
     // Assignments map: key = "${weekIndex}_${dayOfWeek}", value = stationName
     var assignmentsMap by remember(stations, currentConfig) {
         val map = mutableStateMapOf<String, String>()
-        val existingNames = stations.map { it.name.trim().lowercase() }.toSet()
+        val existingNames = stations.map { it.name.trim().lowercase(Locale.getDefault()) }.toSet()
 
         currentConfig.assignments.forEach { a ->
-            val targetLower = a.targetStationName.trim().lowercase()
+            val targetLower = a.targetStationName.trim().lowercase(Locale.getDefault())
             if (targetLower in existingNames) {
                 val matched = stations.find { it.name.trim().equals(a.targetStationName.trim(), ignoreCase = true) }
                 map["${a.weekIndex}_${a.dayOfWeek}"] = matched?.name ?: a.targetStationName
             } else if (targetLower == "nghỉ" || targetLower == "ngày nghỉ") {
                 map["${a.weekIndex}_${a.dayOfWeek}"] = "Nghỉ"
             } else {
-                // If it was legacy default name that no longer exists in stations
                 val fallback = if (a.dayOfWeek in 6..7) "Nghỉ" else (if (a.weekIndex == 0) defaultStation1 else defaultStation2)
                 map["${a.weekIndex}_${a.dayOfWeek}"] = fallback
             }
         }
-        // Fill defaults if empty
         if (map.isEmpty()) {
             for (day in 1..5) map["0_$day"] = defaultStation1
             map["0_6"] = "Nghỉ"
@@ -86,7 +115,6 @@ fun ShiftRotationDialog(
     var selectedWeekTab by remember { mutableStateOf(0) } // 0 = Tuần 1, 1 = Tuần 2
     var stationPickerDay by remember { mutableStateOf<Int?>(null) } // Day currently choosing station for
 
-    val now = Calendar.getInstance()
     val thisMonday = remember { ShiftRotationManager.getMondayOfDate(System.currentTimeMillis()) }
     val lastMonday = remember { thisMonday - 7L * 24 * 60 * 60 * 1000L }
 
@@ -101,7 +129,7 @@ fun ShiftRotationDialog(
         Card(
             modifier = Modifier
                 .fillMaxWidth(0.95f)
-                .heightIn(max = 680.dp),
+                .heightIn(max = 700.dp),
             shape = RoundedCornerShape(22.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             elevation = CardDefaults.cardElevation(defaultElevation = 10.dp)
@@ -109,7 +137,7 @@ fun ShiftRotationDialog(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(18.dp)
+                    .padding(16.dp)
             ) {
                 // Header
                 Row(
@@ -136,7 +164,7 @@ fun ShiftRotationDialog(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Tự động luân chuyển các ca làm đã tạo theo tuần",
+                                text = "Tự động đổi ca ngày / đêm theo giờ chuẩn xác",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -148,7 +176,7 @@ fun ShiftRotationDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 Column(
                     modifier = Modifier
@@ -158,22 +186,22 @@ fun ShiftRotationDialog(
                     if (stations.isEmpty()) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = Color(0xFF78350F).copy(alpha = 0.25f),
-                            border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.5f)),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = 12.dp)
                         ) {
                             Row(
-                                modifier = Modifier.padding(10.dp),
+                                modifier = Modifier.padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(20.dp))
+                                Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "Chưa có ca làm việc nào được tạo. Hãy nhấn '+ Thêm' ở màn hình chính để tạo ca trước khi xếp lịch.",
+                                    text = "Chưa có ca làm việc nào. Hãy nhấn nút '+ Thêm' ở màn hình chính để tạo các ca làm việc của bạn trước khi xếp lịch.",
                                     fontSize = 12.sp,
-                                    color = Color(0xFFFDE68A)
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
@@ -193,7 +221,7 @@ fun ShiftRotationDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { isEnabled = !isEnabled }
-                                .padding(14.dp),
+                                .padding(12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -205,7 +233,7 @@ fun ShiftRotationDialog(
                                     color = if (isEnabled) Color(0xFF34D399) else MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = if (isEnabled) "Đang chạy • Tự động kích hoạt ca vào $switchTimeStr" else "Đang tắt • Cần bấm thủ công để bắt đầu ca",
+                                    text = if (isEnabled) "Đang chạy • Tự động kích hoạt theo giờ từng ca" else "Đang tắt • Cần bấm thủ công để bắt đầu ca",
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -217,42 +245,88 @@ fun ShiftRotationDialog(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                    // Switch time and Current Week selection
+                    // 1. CÀI ĐẶT GIỜ BẮT ĐẦU CHO TỪNG CA (SOLUTION 4)
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
-                            // Time Picker
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Giờ chuyển ca mỗi ngày:", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                OutlinedButton(
-                                    onClick = {
-                                        val parts = switchTimeStr.replace("h", ":").split(":")
-                                        val h = parts.getOrNull(0)?.toIntOrNull() ?: 6
-                                        val m = parts.getOrNull(1)?.toIntOrNull() ?: 0
-                                        TimePickerDialog(
-                                            context,
-                                            { _, hourOfDay, minute ->
-                                                switchTimeStr = String.format(Locale.getDefault(), "%02d:%02d", hourOfDay, minute)
-                                            },
-                                            h,
-                                            m,
-                                            true
-                                        ).show()
-                                    },
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(switchTimeStr, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Giờ bắt đầu từng ca:", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Text("(Kích hoạt đúng giờ này)", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            if (stations.isEmpty()) {
+                                Text(
+                                    text = "Chưa có ca làm việc nào. Các ca bạn tự tạo ở màn hình chính sẽ hiển thị tại đây để bạn chỉnh giờ bắt đầu riêng cho từng ca.",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    stations.forEach { st ->
+                                        val currentTime = stationStartTimesMap[st.name]
+                                            ?: allTasks.filter { it.stationId == st.id && it.timeScheduled.isNotBlank() }
+                                                .mapNotNull { ShiftRotationManager.parseTimeToMinutes(it.timeScheduled) }
+                                                .minOrNull()
+                                                ?.let { ShiftRotationManager.formatMinutesToTime(it) }
+                                            ?: "07:30"
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Text(st.icon.ifBlank { "🏭" }, fontSize = 14.sp)
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    st.name,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val parts = currentTime.replace("h", ":").split(":")
+                                                    val h = parts.getOrNull(0)?.toIntOrNull() ?: 7
+                                                    val m = parts.getOrNull(1)?.toIntOrNull() ?: 30
+                                                    TimePickerDialog(
+                                                        context,
+                                                        { _, hourOfDay, minute ->
+                                                            stationStartTimesMap[st.name] = String.format(Locale.getDefault(), "%02d:%02d", hourOfDay, minute)
+                                                        },
+                                                        h,
+                                                        m,
+                                                        true
+                                                    ).show()
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                                modifier = Modifier.height(34.dp),
+                                                shape = RoundedCornerShape(8.dp)
+                                            ) {
+                                                Icon(Icons.Default.AccessTime, contentDescription = null, modifier = Modifier.size(13.dp))
+                                                Spacer(modifier = Modifier.width(5.dp))
+                                                Text(currentTime, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -281,9 +355,67 @@ fun ShiftRotationDialog(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                    // Quick Presets
+                    // 2. CÀI ĐẶT CHỐNG SPAM THÔNG BÁO (SOLUTION 3)
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { notifyOnSwitch = !notifyOnSwitch },
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Phát thông báo khi đến giờ đổi ca", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text("Báo rung và hiện thông báo lên điện thoại & vòng đeo tay", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Switch(
+                                    checked = notifyOnSwitch,
+                                    onCheckedChange = { notifyOnSwitch = it }
+                                )
+                            }
+
+                            AnimatedVisibility(visible = notifyOnSwitch) {
+                                Column {
+                                    Divider(modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { notifyOnlyOnShiftChange = !notifyOnlyOnShiftChange },
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text("Chỉ thông báo khi đổi loại ca", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF10B981))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("(Chống lặp lại)", fontSize = 10.sp, color = Color(0xFF10B981))
+                                            }
+                                            Text(
+                                                "Không lặp lại thông báo mỗi ngày nếu ca hôm nay giống hôm trước (VD: Thứ 3 giống Thứ 2 sẽ tự kích hoạt im lặng, không làm phiền)",
+                                                fontSize = 10.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Switch(
+                                            checked = notifyOnlyOnShiftChange,
+                                            onCheckedChange = { notifyOnlyOnShiftChange = it }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // 3. PHÂN BỔ CA THEO TUẦN & NÚT MẪU CHUẨN
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -293,11 +425,12 @@ fun ShiftRotationDialog(
                         TextButton(
                             onClick = {
                                 if (stations.isEmpty()) {
-                                    Toast.makeText(context, "Chưa có ca làm việc nào. Vui lòng tạo ca làm trước!", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "Chưa có ca làm việc nào. Hãy tạo các ca của bạn ở màn hình chính trước!", Toast.LENGTH_SHORT).show()
                                     return@TextButton
                                 }
                                 val s1 = stations.first().name
                                 val s2 = stations.getOrNull(1)?.name ?: s1
+
                                 val map = mutableStateMapOf<String, String>()
                                 for (day in 1..5) map["0_$day"] = s1
                                 map["0_6"] = "Nghỉ"
@@ -306,12 +439,16 @@ fun ShiftRotationDialog(
                                 map["1_6"] = "Nghỉ"
                                 map["1_7"] = "Nghỉ"
                                 assignmentsMap = map
-                                val desc = if (stations.size >= 2) "Tuần 1: $s1 • Tuần 2: $s2 (T7-CN nghỉ)" else "Tuần 1 & 2: $s1 (T7-CN nghỉ)"
-                                Toast.makeText(context, "Đã áp dụng mẫu: $desc", Toast.LENGTH_SHORT).show()
+
+                                notifyOnlyOnShiftChange = true
+                                isEnabled = true
+
+                                val desc = if (stations.size >= 2) "Tuần 1: '$s1' • Tuần 2: '$s2' (T7-CN nghỉ)" else "Tuần 1 & 2: '$s1' (T7-CN nghỉ)"
+                                Toast.makeText(context, "⚡ Đã áp dụng mẫu: $desc", Toast.LENGTH_LONG).show()
                             },
                             contentPadding = PaddingValues(0.dp)
                         ) {
-                            Text("⚡ Áp dụng mẫu chuẩn", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                            Text("⚡ Áp dụng mẫu tuần", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
                         }
                     }
 
@@ -336,7 +473,7 @@ fun ShiftRotationDialog(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
 
                     // Day by Day list for selected week
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -348,6 +485,17 @@ fun ShiftRotationDialog(
                             val isWeekend = day in 6..7
                             val matchedStation = stations.find { it.name.trim().equals(assignedStationName.trim(), ignoreCase = true) }
                             val isOff = matchedStation == null && assignedStationName.trim().equals("Nghỉ", ignoreCase = true)
+
+                            val shiftStartTime = if (isOff) {
+                                "Nghỉ ngơi"
+                            } else {
+                                stationStartTimesMap[assignedStationName] ?: ShiftRotationManager.getEffectiveStartTime(
+                                    currentConfig,
+                                    assignedStationName,
+                                    matchedStation?.id,
+                                    allTasks
+                                )
+                            }
 
                             val badgeColor = if (isOff) Color(0xFF10B981) else Color(0xFFF59E0B)
                             val displayLabel = if (matchedStation != null) {
@@ -388,23 +536,41 @@ fun ShiftRotationDialog(
                                         }
                                     }
 
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = badgeColor.copy(alpha = 0.2f),
-                                        border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.5f))
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        // Badge giờ bắt đầu
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
                                         ) {
                                             Text(
-                                                text = displayLabel,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = badgeColor
+                                                text = if (isOff) "🛌 Nghỉ" else "🕒 $shiftStartTime",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = if (isOff) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                             )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(14.dp), tint = badgeColor)
+                                        }
+
+                                        // Badge tên ca
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = badgeColor.copy(alpha = 0.2f),
+                                            border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.5f))
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = displayLabel,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = badgeColor
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(14.dp), tint = badgeColor)
+                                            }
                                         }
                                     }
                                 }
@@ -413,12 +579,12 @@ fun ShiftRotationDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 // Bottom Action buttons
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Button(
                         onClick = {
@@ -428,6 +594,8 @@ fun ShiftRotationDialog(
                                 anchorMondayMillis = anchorMondayMillis,
                                 switchTimeStr = switchTimeStr,
                                 notifyOnSwitch = notifyOnSwitch,
+                                notifyOnlyOnShiftChange = notifyOnlyOnShiftChange,
+                                stationStartTimes = stationStartTimesMap,
                                 assignmentsMap = assignmentsMap,
                                 stations = stations
                             )
@@ -450,9 +618,7 @@ fun ShiftRotationDialog(
                         Text(
                             text = "Lưu cấu hình xoay ca",
                             fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            softWrap = false
+                            fontSize = 14.sp
                         )
                     }
 
@@ -463,18 +629,19 @@ fun ShiftRotationDialog(
                     ) {
                         OutlinedButton(
                             onClick = {
-                                // Test run & force apply today
                                 val configToSave = buildConfig(
                                     isEnabled = isEnabled,
                                     cycleWeeks = cycleWeeks,
                                     anchorMondayMillis = anchorMondayMillis,
                                     switchTimeStr = switchTimeStr,
                                     notifyOnSwitch = notifyOnSwitch,
+                                    notifyOnlyOnShiftChange = notifyOnlyOnShiftChange,
+                                    stationStartTimes = stationStartTimesMap,
                                     assignmentsMap = assignmentsMap,
                                     stations = stations
                                 )
-                                viewModel.saveShiftRotationConfig(context, configToSave)
-                                Toast.makeText(context, "⚡ Đã kích hoạt ca hôm nay theo chu kỳ!", Toast.LENGTH_SHORT).show()
+                                viewModel.saveShiftRotationConfig(context, configToSave, forceNow = true)
+                                Toast.makeText(context, "⚡ Đang kích hoạt ca hôm nay theo chu kỳ...", Toast.LENGTH_SHORT).show()
                                 onDismiss()
                             },
                             modifier = Modifier
@@ -487,8 +654,7 @@ fun ShiftRotationDialog(
                             Text(
                                 text = "Kích hoạt hôm nay",
                                 fontSize = 12.sp,
-                                maxLines = 1,
-                                softWrap = false
+                                maxLines = 1
                             )
                         }
 
@@ -500,9 +666,7 @@ fun ShiftRotationDialog(
                             Text(
                                 text = "Hủy",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                softWrap = false
+                                fontSize = 13.sp
                             )
                         }
                     }
@@ -511,12 +675,11 @@ fun ShiftRotationDialog(
         }
     }
 
-    // Modal Sheet / Dialog to pick station for selected day
+    // Modal Dialog to pick station for selected day
     if (stationPickerDay != null) {
         val targetDay = stationPickerDay!!
         val dayName = ShiftRotationManager.getDayName(targetDay)
 
-        // Build list of options: ONLY user's actual created stations in app + "Nghỉ"
         data class ShiftOptionItem(val name: String, val icon: String, val isOff: Boolean)
         val options = mutableListOf<ShiftOptionItem>()
         stations.forEach { st ->
@@ -608,6 +771,8 @@ private fun buildConfig(
     anchorMondayMillis: Long,
     switchTimeStr: String,
     notifyOnSwitch: Boolean,
+    notifyOnlyOnShiftChange: Boolean,
+    stationStartTimes: Map<String, String>,
     assignmentsMap: Map<String, String>,
     stations: List<ShiftStation>
 ): ShiftRotationConfig {
@@ -617,12 +782,14 @@ private fun buildConfig(
             val defaultName = if (d in 6..7) "Nghỉ" else (stations.firstOrNull()?.name ?: "Nghỉ")
             val stName = assignmentsMap["${w}_$d"] ?: defaultName
             val matchedStation = stations.find { it.name.trim().equals(stName.trim(), ignoreCase = true) }
+            val stationStartTime = stationStartTimes[stName] ?: stationStartTimes[matchedStation?.name ?: ""]
             list.add(
                 ShiftDayAssignment(
                     weekIndex = w,
                     dayOfWeek = d,
                     stationId = matchedStation?.id,
-                    targetStationName = if (matchedStation != null) matchedStation.name else "Nghỉ"
+                    targetStationName = if (matchedStation != null) matchedStation.name else "Nghỉ",
+                    customStartTime = stationStartTime
                 )
             )
         }
@@ -633,6 +800,8 @@ private fun buildConfig(
         anchorMondayMillis = anchorMondayMillis,
         switchTimeStr = switchTimeStr,
         notifyOnSwitch = notifyOnSwitch,
+        notifyOnlyOnShiftChange = notifyOnlyOnShiftChange,
+        stationStartTimes = stationStartTimes,
         assignments = list
     )
 }

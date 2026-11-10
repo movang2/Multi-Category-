@@ -22,6 +22,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.MainActivity
+import com.example.utils.AlarmKlaxon
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -32,7 +33,7 @@ class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         try {
             if (intent.action == ACTION_DISMISS_ALARM) {
-                stopAlarm()
+                stopAlarm(context)
                 val notifId = intent.getIntExtra("NOTIFICATION_ID", 0)
                 if (notifId != 0) {
                     val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -147,7 +148,7 @@ class ReminderReceiver : BroadcastReceiver() {
             }
 
             if (intent.action == ACTION_LOCK_DEVICE) {
-                stopAlarm()
+                stopAlarm(context)
                 val notifId = intent.getIntExtra("NOTIFICATION_ID", 0)
                 if (notifId != 0) {
                     val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -336,8 +337,8 @@ class ReminderReceiver : BroadcastReceiver() {
                         description = "Thông báo cảnh báo trước 1 phút khi sắp tự động mở app hoặc tắt máy đi ngủ, cho phép thực hiện ngay hoặc hủy bỏ"
                         enableLights(true)
                         enableVibration(true)
-                        vibrationPattern = longArrayOf(0, 400, 200, 400)
-                        lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                        val hideOnLockscreen = prefs.getBoolean("hide_lockscreen_notifications", true)
+                        lockscreenVisibility = if (hideOnLockscreen) android.app.Notification.VISIBILITY_SECRET else android.app.Notification.VISIBILITY_PUBLIC
                     }
                     notificationManager.createNotificationChannel(channel)
                 }
@@ -413,7 +414,7 @@ class ReminderReceiver : BroadcastReceiver() {
 
                 val preNotification = NotificationCompat.Builder(context, channelId)
                     .setSmallIcon(R.drawable.ic_notification)
-                    .setColor(ContextCompat.getColor(context, R.color.notification_accent))
+                    .setColor(0xFF10B981.toInt())
                     .setContentTitle(preTitle)
                     .setContentText(if (effActionType == "OPEN_APP") "Sắp tự động mở $effTargetAppName sau 1 phút" else "Sắp tự động khóa màn hình sau 1 phút")
                     .setStyle(
@@ -424,7 +425,7 @@ class ReminderReceiver : BroadcastReceiver() {
                     )
                     .setPriority(NotificationCompat.PRIORITY_MAX)
                     .setCategory(NotificationCompat.CATEGORY_REMINDER)
-                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setVisibility(if (prefs.getBoolean("hide_lockscreen_notifications", true)) NotificationCompat.VISIBILITY_SECRET else NotificationCompat.VISIBILITY_PUBLIC)
                     .setContentIntent(contentPendingIntent)
                     .setAutoCancel(true)
                     .setOnlyAlertOnce(false)
@@ -728,7 +729,7 @@ class ReminderReceiver : BroadcastReceiver() {
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
 
-            val channelId = if (effHasLoudAlarm) "notes_reminders_loud_alarm" else "notes_reminders"
+            val channelId = if (effHasLoudAlarm) "notes_loud_alarm_v3" else "notes_reminders"
             val channelTitle = if (effHasLoudAlarm) "Chuông Báo Thức To (Kho cá & Việc gấp)" else "Nhắc nhở Công việc & Ca làm"
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -750,7 +751,8 @@ class ReminderReceiver : BroadcastReceiver() {
                     } else {
                         vibrationPattern = longArrayOf(0, 500, 200, 500)
                     }
-                    lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                    val hideOnLockscreen = prefs.getBoolean("hide_lockscreen_notifications", true)
+                    lockscreenVisibility = if (hideOnLockscreen) android.app.Notification.VISIBILITY_SECRET else android.app.Notification.VISIBILITY_PUBLIC
                 }
                 notificationManager.createNotificationChannel(channel)
             }
@@ -848,13 +850,13 @@ class ReminderReceiver : BroadcastReceiver() {
 
             val notificationBuilder = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(R.drawable.ic_notification)
-                .setColor(ContextCompat.getColor(context, R.color.notification_accent))
+                .setColor(0xFF10B981.toInt())
                 .setContentTitle(finalTitle)
                 .setContentText(noteText)
                 .setStyle(bigTextStyle)
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setCategory(if (effHasLoudAlarm) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_REMINDER)
-                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setVisibility(if (prefs.getBoolean("hide_lockscreen_notifications", true)) NotificationCompat.VISIBILITY_SECRET else NotificationCompat.VISIBILITY_PUBLIC)
                 .setContentIntent(primaryContentIntent)
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(false)
@@ -951,8 +953,8 @@ class ReminderReceiver : BroadcastReceiver() {
                 )
                 notificationBuilder.setDeleteIntent(dismissPendingIntent)
 
-                // Directly play Alarm sound stream so user will not miss it even when phone is on silent/distracted
-                playLoudAlarmSound(context, alarmSoundUri)
+                // Phát chuông báo to độc lập bằng AlarmKlaxon qua STREAM_ALARM (đảm bảo kêu to ngay cả khi máy tắt tiếng/rung)
+                AlarmKlaxon.start(context, alarmSoundUri)
             } else {
                 notificationBuilder.setDefaults(NotificationCompat.DEFAULT_ALL)
                 notificationBuilder.setVibrate(longArrayOf(0, 500, 200, 500))
@@ -987,29 +989,6 @@ class ReminderReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun playLoudAlarmSound(context: Context, soundUri: Uri) {
-        try {
-            stopAlarm()
-            val ringtone = RingtoneManager.getRingtone(context.applicationContext, soundUri)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                ringtone?.audioAttributes = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ALARM)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-            }
-            ringtone?.play()
-            activeRingtone = ringtone
-
-            // Automatically stop alarm playback after 20 seconds so it doesn't drain battery indefinitely
-            CoroutineScope(Dispatchers.Default).launch {
-                delay(20_000)
-                stopAlarm()
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-    }
-
     companion object {
         const val ACTION_DISMISS_ALARM = "com.example.ACTION_DISMISS_ALARM"
         const val ACTION_LOCK_DEVICE = "com.example.ACTION_LOCK_DEVICE"
@@ -1034,13 +1013,9 @@ class ReminderReceiver : BroadcastReceiver() {
                     || Build.PRODUCT.contains("simulator"))
         }
 
-        @Volatile
-        private var activeRingtone: Ringtone? = null
-
-        fun stopAlarm() {
+        fun stopAlarm(context: Context? = null) {
             try {
-                activeRingtone?.stop()
-                activeRingtone = null
+                AlarmKlaxon.stop(context)
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -1067,7 +1042,11 @@ class ReminderReceiver : BroadcastReceiver() {
                 val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                     ?: return
 
-                val channelId = if (hasLoudAlarm) "notes_reminders_loud_alarm" else "notes_reminders"
+                val alarmSoundUri: Uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+
+                val channelId = if (hasLoudAlarm) "notes_loud_alarm_v3" else "notes_reminders"
                 val channelTitle = if (hasLoudAlarm) "Chuông Báo Thức To (Kho cá & Việc gấp)" else "Nhắc nhở Công việc & Ca làm"
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1076,47 +1055,89 @@ class ReminderReceiver : BroadcastReceiver() {
                         channelTitle,
                         NotificationManager.IMPORTANCE_HIGH
                     ).apply {
-                        description = "Hiển thị thông báo nhắc việc theo ca và ghi chú"
+                        description = if (hasLoudAlarm) "Phát chuông báo to cho việc nấu ăn/kho cá/việc gấp chống ngủ quên" else "Hiển thị thông báo nhắc việc theo ca và ghi chú"
                         enableLights(true)
                         enableVibration(true)
-                        vibrationPattern = if (hasLoudAlarm) longArrayOf(0, 800, 400, 800, 400, 800) else longArrayOf(0, 500, 200, 500)
-                        lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                        if (hasLoudAlarm) {
+                            vibrationPattern = longArrayOf(0, 800, 400, 800, 400, 800, 400, 1000)
+                            val audioAttr = AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ALARM)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build()
+                            setSound(alarmSoundUri, audioAttr)
+                        } else {
+                            vibrationPattern = longArrayOf(0, 500, 200, 500)
+                        }
+                        val prefs = context.getSharedPreferences("notes_app_prefs", Context.MODE_PRIVATE)
+                        val hideOnLockscreen = prefs.getBoolean("hide_lockscreen_notifications", true)
+                        lockscreenVisibility = if (hideOnLockscreen) android.app.Notification.VISIBILITY_SECRET else android.app.Notification.VISIBILITY_PUBLIC
                     }
                     notificationManager.createNotificationChannel(channel)
                 }
+
+                val notifId = (System.currentTimeMillis() % 10000).toInt()
 
                 val openAppIntent = Intent(context, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
                 }
                 val pendingIntent = PendingIntent.getActivity(
                     context,
-                    System.currentTimeMillis().toInt(),
+                    notifId,
                     openAppIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+
+                val dismissIntent = Intent(context, ReminderReceiver::class.java).apply {
+                    action = ACTION_DISMISS_ALARM
+                    putExtra("NOTIFICATION_ID", notifId)
+                }
+                val dismissPendingIntent = PendingIntent.getBroadcast(
+                    context,
+                    notifId + 101,
+                    dismissIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
 
                 val cleanT = cleanNotificationText(title)
                 val cleanB = cleanNotificationText(text)
 
-                val notification = NotificationCompat.Builder(context, channelId)
+                val prefs = context.getSharedPreferences("notes_app_prefs", Context.MODE_PRIVATE)
+                val hideOnLockscreen = prefs.getBoolean("hide_lockscreen_notifications", true)
+
+                val notificationBuilder = NotificationCompat.Builder(context, channelId)
                     .setSmallIcon(R.drawable.ic_notification)
-                    .setColor(ContextCompat.getColor(context, R.color.notification_accent))
+                    .setColor(if (hasLoudAlarm) 0xFFE53935.toInt() else 0xFF10B981.toInt())
                     .setContentTitle(cleanT)
                     .setContentText(cleanB)
                     .setStyle(NotificationCompat.BigTextStyle().bigText(cleanB))
                     .setPriority(NotificationCompat.PRIORITY_MAX)
                     .setCategory(if (hasLoudAlarm) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_REMINDER)
-                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                    .setDefaults(NotificationCompat.DEFAULT_ALL)
-                    .setVibrate(if (hasLoudAlarm) longArrayOf(0, 800, 400, 800, 400, 800) else longArrayOf(0, 500, 200, 500))
+                    .setVisibility(if (hideOnLockscreen) NotificationCompat.VISIBILITY_SECRET else NotificationCompat.VISIBILITY_PUBLIC)
                     .setContentIntent(pendingIntent)
                     .setAutoCancel(true)
                     .setOnlyAlertOnce(false)
                     .setLocalOnly(false)
                     .extend(NotificationCompat.WearableExtender())
-                    .build()
 
-                notificationManager.notify((System.currentTimeMillis() % 10000).toInt(), notification)
+                if (hasLoudAlarm) {
+                    notificationBuilder.setSound(alarmSoundUri)
+                    notificationBuilder.setVibrate(longArrayOf(0, 800, 400, 800, 400, 800, 400, 1000))
+                    notificationBuilder.addAction(
+                        android.R.drawable.ic_menu_close_clear_cancel,
+                        "Tắt chuông",
+                        dismissPendingIntent
+                    )
+                    // Tự động tắt chuông khi người dùng xóa / vuốt bỏ thông báo
+                    notificationBuilder.setDeleteIntent(dismissPendingIntent)
+
+                    // Phát chuông báo to trực tiếp
+                    AlarmKlaxon.start(context, alarmSoundUri)
+                } else {
+                    notificationBuilder.setDefaults(NotificationCompat.DEFAULT_ALL)
+                    notificationBuilder.setVibrate(longArrayOf(0, 500, 200, 500))
+                }
+
+                notificationManager.notify(notifId, notificationBuilder.build())
             } catch (e: Throwable) {
                 e.printStackTrace()
             }

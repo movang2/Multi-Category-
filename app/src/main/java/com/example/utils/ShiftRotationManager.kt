@@ -15,12 +15,12 @@ import com.example.data.AppDatabase
 import com.example.data.ShiftDayAssignment
 import com.example.data.ShiftRotationConfig
 import com.example.data.ShiftStation
+import com.example.data.ShiftTask
 import com.example.receivers.ReminderReceiver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
@@ -29,6 +29,7 @@ object ShiftRotationManager {
 
     private const val PREFS_NAME = "notes_app_prefs"
     private const val KEY_CONFIG_JSON = "shift_rotation_config_json"
+    private const val KEY_LAST_ROTATED_IDENTITY = "last_rotated_station_identity"
     private const val ROTATION_ALARM_REQUEST_CODE = 8881
     private const val ROTATION_NOTIFICATION_CHANNEL_ID = "shift_rotation_channel"
 
@@ -79,6 +80,54 @@ object ShiftRotationManager {
         return if (normalized < 0) normalized + totalWeeks else normalized
     }
 
+    fun parseTimeToMinutes(timeStr: String): Int? {
+        val parts = timeStr.trim().replace("h", ":").split(":")
+        val h = parts.getOrNull(0)?.toIntOrNull() ?: return null
+        val m = parts.getOrNull(1)?.toIntOrNull() ?: 0
+        return h * 60 + m
+    }
+
+    fun formatMinutesToTime(minutes: Int): String {
+        val h = (minutes / 60) % 24
+        val m = minutes % 60
+        return String.format(Locale.getDefault(), "%02d:%02d", h, m)
+    }
+
+    fun getEffectiveStartTime(
+        config: ShiftRotationConfig,
+        stationName: String,
+        stationId: String? = null,
+        allTasks: List<ShiftTask>? = null
+    ): String {
+        val cleanName = stationName.trim().lowercase(Locale.getDefault())
+
+        // 1. Kiểm tra cấu hình giờ bắt đầu riêng cho từng ca trong config
+        config.stationStartTimes.entries.find { (k, v) ->
+            (k.trim().equals(cleanName, ignoreCase = true) || cleanName.contains(k.trim().lowercase(Locale.getDefault()))) && v.isNotBlank()
+        }?.value?.let {
+            val v = it.trim()
+            if (v != "06:00") return v // Loại bỏ mốc 06:00 cũ
+        }
+
+        // 2. Tự động lấy mốc giờ của công việc sớm nhất trong ca nếu có
+        if (!allTasks.isNullOrEmpty()) {
+            val stationTasks = if (!stationId.isNullOrBlank()) {
+                allTasks.filter { it.stationId == stationId && it.timeScheduled.isNotBlank() }
+            } else {
+                allTasks.filter { cleanName.contains(it.stationId.lowercase(Locale.getDefault())) || cleanName.contains("ngày") || cleanName.contains("đêm") }
+            }
+            val earliestMinutes = stationTasks
+                .mapNotNull { parseTimeToMinutes(it.timeScheduled) }
+                .minOrNull()
+            if (earliestMinutes != null) {
+                return formatMinutesToTime(earliestMinutes)
+            }
+        }
+
+        // 3. Mặc định giờ bắt đầu nếu chưa thiết lập
+        return if (config.switchTimeStr.isBlank() || config.switchTimeStr == "06:00") "07:30" else config.switchTimeStr
+    }
+
     fun loadConfig(context: Context): ShiftRotationConfig {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val jsonStr = prefs.getString(KEY_CONFIG_JSON, null)
@@ -91,8 +140,25 @@ object ShiftRotationManager {
             val isEnabled = root.optBoolean("isEnabled", false)
             val cycleWeeks = root.optInt("cycleWeeks", 2).coerceAtLeast(1)
             val anchor = root.optLong("anchorMondayMillis", getMondayOfDate(System.currentTimeMillis()))
-            val switchTime = root.optString("switchTimeStr", "06:00")
+            var switchTime = root.optString("switchTimeStr", "07:30")
+            if (switchTime == "06:00" || switchTime.isBlank()) {
+                switchTime = "07:30"
+            }
             val notify = root.optBoolean("notifyOnSwitch", true)
+            val notifyOnlyOnChange = root.optBoolean("notifyOnlyOnShiftChange", true)
+
+            val startTimesMap = mutableMapOf<String, String>()
+            val startTimesObj = root.optJSONObject("stationStartTimes")
+            if (startTimesObj != null) {
+                val keys = startTimesObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = startTimesObj.optString(k, "")
+                    if (v.isNotBlank()) {
+                        startTimesMap[k] = if (v == "06:00") "07:30" else v
+                    }
+                }
+            }
 
             val assignmentsList = mutableListOf<ShiftDayAssignment>()
             val arr = root.optJSONArray("assignments")
@@ -104,7 +170,8 @@ object ShiftRotationManager {
                             weekIndex = obj.optInt("weekIndex", 0),
                             dayOfWeek = obj.optInt("dayOfWeek", 1),
                             stationId = obj.optString("stationId").takeIf { it.isNotBlank() },
-                            targetStationName = obj.optString("targetStationName", "")
+                            targetStationName = obj.optString("targetStationName", ""),
+                            customStartTime = obj.optString("customStartTime").takeIf { it.isNotBlank() && it != "06:00" }
                         )
                     )
                 }
@@ -116,6 +183,8 @@ object ShiftRotationManager {
                 anchorMondayMillis = anchor,
                 switchTimeStr = switchTime,
                 notifyOnSwitch = notify,
+                notifyOnlyOnShiftChange = notifyOnlyOnChange,
+                stationStartTimes = startTimesMap,
                 assignments = assignmentsList
             )
         } catch (e: Exception) {
@@ -131,8 +200,17 @@ object ShiftRotationManager {
                 put("isEnabled", config.isEnabled)
                 put("cycleWeeks", config.cycleWeeks)
                 put("anchorMondayMillis", config.anchorMondayMillis)
-                put("switchTimeStr", config.switchTimeStr)
+                put("switchTimeStr", if (config.switchTimeStr == "06:00") "07:30" else config.switchTimeStr)
                 put("notifyOnSwitch", config.notifyOnSwitch)
+                put("notifyOnlyOnShiftChange", config.notifyOnlyOnShiftChange)
+
+                val startTimesObj = JSONObject()
+                config.stationStartTimes.forEach { (k, v) ->
+                    if (v.isNotBlank()) {
+                        startTimesObj.put(k, if (v == "06:00") "07:30" else v)
+                    }
+                }
+                put("stationStartTimes", startTimesObj)
 
                 val arr = JSONArray()
                 config.assignments.forEach { a ->
@@ -141,6 +219,9 @@ object ShiftRotationManager {
                         put("dayOfWeek", a.dayOfWeek)
                         put("stationId", a.stationId ?: "")
                         put("targetStationName", a.targetStationName)
+                        if (!a.customStartTime.isNullOrBlank()) {
+                            put("customStartTime", if (a.customStartTime == "06:00") "07:30" else a.customStartTime)
+                        }
                     }
                     arr.put(obj)
                 }
@@ -149,7 +230,7 @@ object ShiftRotationManager {
             prefs.edit().putString(KEY_CONFIG_JSON, root.toString()).apply()
 
             if (config.isEnabled) {
-                scheduleNextRotationAlarm(context, config.switchTimeStr)
+                scheduleNextRotationAlarm(context, config)
             } else {
                 cancelRotationAlarm(context)
             }
@@ -162,38 +243,89 @@ object ShiftRotationManager {
         val assignments = mutableListOf<ShiftDayAssignment>()
         for (w in 0..1) {
             for (day in 1..7) {
-                assignments.add(ShiftDayAssignment(w, day, null, "Nghỉ"))
+                assignments.add(ShiftDayAssignment(w, day, null, "Nghỉ", null))
             }
         }
         return ShiftRotationConfig(
             isEnabled = false,
             cycleWeeks = 2,
             anchorMondayMillis = anchorMonday,
-            switchTimeStr = "06:00",
+            switchTimeStr = "07:30",
             notifyOnSwitch = true,
+            notifyOnlyOnShiftChange = true,
+            stationStartTimes = emptyMap(),
             assignments = assignments
         )
     }
 
     fun scheduleNextRotationAlarm(context: Context, switchTimeStr: String) {
+        val safeTime = if (switchTimeStr == "06:00" || switchTimeStr.isBlank()) "07:30" else switchTimeStr
+        val config = loadConfig(context).copy(switchTimeStr = safeTime)
+        scheduleNextRotationAlarm(context, config)
+    }
+
+    fun scheduleNextRotationAlarm(context: Context, configOverride: ShiftRotationConfig? = null) {
         try {
-            val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-
-            val parts = switchTimeStr.trim().replace("h", ":").split(":")
-            val hour = parts.getOrNull(0)?.toIntOrNull() ?: 6
-            val min = parts.getOrNull(1)?.toIntOrNull() ?: 0
-
-            val now = Calendar.getInstance()
-            val targetCal = Calendar.getInstance().apply {
-                set(Calendar.HOUR_OF_DAY, hour)
-                set(Calendar.MINUTE, min)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
+            val config = configOverride ?: loadConfig(context)
+            if (!config.isEnabled) {
+                cancelRotationAlarm(context)
+                return
             }
 
-            // If time today has already passed, schedule for tomorrow
-            if (targetCal.timeInMillis <= now.timeInMillis) {
-                targetCal.add(Calendar.DAY_OF_YEAR, 1)
+            val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val nowMs = System.currentTimeMillis()
+
+            val db = AppDatabase.getDatabase(context)
+            val allTasks = runCatching {
+                kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                    db.shiftDao().getAllTasksDirect()
+                }
+            }.getOrNull() ?: emptyList()
+
+            var nextTriggerMs: Long? = null
+
+            // Quét từ hôm nay (offset 0) đến 14 ngày tới để tìm mốc chuyển ca kế tiếp trong tương lai
+            for (offset in 0..14) {
+                val targetCal = Calendar.getInstance().apply {
+                    timeInMillis = nowMs
+                    add(Calendar.DAY_OF_YEAR, offset)
+                }
+                val weekIdx = getWeekIndex(config.anchorMondayMillis, targetCal.timeInMillis, config.cycleWeeks)
+                val dayOfWeek = getDayOfWeek1To7(targetCal)
+                val assignment = config.assignments.find { it.weekIndex == weekIdx && it.dayOfWeek == dayOfWeek }
+                val targetStationName = assignment?.targetStationName ?: if (dayOfWeek in 6..7) "Nghỉ" else "ca ngày"
+                val targetStationId = assignment?.stationId
+
+                val timeStr = assignment?.customStartTime
+                    ?: getEffectiveStartTime(config, targetStationName, targetStationId, allTasks)
+
+                val minutes = parseTimeToMinutes(timeStr) ?: (7 * 60 + 30)
+                val hour = minutes / 60
+                val min = minutes % 60
+
+                targetCal.set(Calendar.HOUR_OF_DAY, hour)
+                targetCal.set(Calendar.MINUTE, min)
+                targetCal.set(Calendar.SECOND, 0)
+                targetCal.set(Calendar.MILLISECOND, 0)
+
+                // Cần nằm trong tương lai ít nhất 15 giây
+                if (targetCal.timeInMillis > nowMs + 15_000L) {
+                    nextTriggerMs = targetCal.timeInMillis
+                    Log.d("ShiftRotationManager", "Next rotation trigger: day offset $offset, ca '$targetStationName' lúc ${targetCal.time}")
+                    break
+                }
+            }
+
+            if (nextTriggerMs == null) {
+                val fallbackCal = Calendar.getInstance().apply {
+                    add(Calendar.DAY_OF_YEAR, 1)
+                    val parts = config.switchTimeStr.replace("h", ":").split(":")
+                    set(Calendar.HOUR_OF_DAY, parts.getOrNull(0)?.toIntOrNull() ?: 7)
+                    set(Calendar.MINUTE, parts.getOrNull(1)?.toIntOrNull() ?: 30)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                nextTriggerMs = fallbackCal.timeInMillis
             }
 
             val intent = Intent(context, ReminderReceiver::class.java).apply {
@@ -206,20 +338,28 @@ object ShiftRotationManager {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                alarmManager.setExactAndAllowWhileIdle(
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    alarmManager.setExactAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP,
+                        nextTriggerMs,
+                        pendingIntent
+                    )
+                } else {
+                    alarmManager.setExact(
+                        AlarmManager.RTC_WAKEUP,
+                        nextTriggerMs,
+                        pendingIntent
+                    )
+                }
+            } catch (se: SecurityException) {
+                alarmManager.set(
                     AlarmManager.RTC_WAKEUP,
-                    targetCal.timeInMillis,
-                    pendingIntent
-                )
-            } else {
-                alarmManager.setExact(
-                    AlarmManager.RTC_WAKEUP,
-                    targetCal.timeInMillis,
+                    nextTriggerMs,
                     pendingIntent
                 )
             }
-            Log.d("ShiftRotationManager", "Scheduled next rotation check at: ${targetCal.time}")
+            Log.d("ShiftRotationManager", "Scheduled next rotation alarm at: ${Date(nextTriggerMs)}")
         } catch (e: Exception) {
             Log.e("ShiftRotationManager", "Failed to schedule rotation alarm", e)
         }
@@ -241,7 +381,7 @@ object ShiftRotationManager {
         }
     }
 
-    suspend fun applyRotationForToday(context: Context): Pair<ShiftStation?, String> = withContext(Dispatchers.IO) {
+    suspend fun applyRotationForToday(context: Context, forceImmediate: Boolean = false): Pair<ShiftStation?, String> = withContext(Dispatchers.IO) {
         val config = loadConfig(context)
         if (!config.isEnabled) {
             return@withContext Pair(null, "Tự động xoay ca đang tắt")
@@ -259,8 +399,33 @@ object ShiftRotationManager {
 
         val db = AppDatabase.getDatabase(context)
         val stations = db.shiftDao().getAllStationsDirect()
+        val allTasks = db.shiftDao().getAllTasksDirect()
 
-        // Match station by ID or by exact name
+        // Xác định giờ bắt đầu của ca hôm nay
+        val targetStationName = assignment.targetStationName.ifBlank { "Nghỉ" }
+        val targetStationId = assignment.stationId
+        val effectiveStartTime = assignment.customStartTime
+            ?: getEffectiveStartTime(config, targetStationName, targetStationId, allTasks)
+        val startMinutes = parseTimeToMinutes(effectiveStartTime) ?: (7 * 60 + 30)
+
+        val todayStartCal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, startMinutes / 60)
+            set(Calendar.MINUTE, startMinutes % 60)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+
+        // Nếu chạy tự động và chưa đến giờ bắt đầu của ca hôm nay (ví dụ: sáng thứ 2 chưa đến 19h ca đêm)
+        if (!forceImmediate && now.timeInMillis < todayStartCal.timeInMillis - 120_000L) {
+            Log.d("ShiftRotationManager", "Chưa đến giờ bắt đầu ca '$targetStationName' ($effectiveStartTime). Lên lịch hẹn đúng $effectiveStartTime.")
+            scheduleNextRotationAlarm(context, config)
+            return@withContext Pair<ShiftStation?, String>(
+                null,
+                "Chưa đến giờ bắt đầu ca '$targetStationName' ($effectiveStartTime). Sẽ tự động kích hoạt vào $effectiveStartTime."
+            )
+        }
+
+        // Match station by ID or by name
         val isExplicitOff = assignment.stationId == null && assignment.targetStationName.trim().equals("Nghỉ", ignoreCase = true)
         val matchedStation = if (isExplicitOff) {
             null
@@ -280,12 +445,20 @@ object ShiftRotationManager {
 
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-        if (matchedStation != null) {
-            // Activate this station and stop others
-            val oldStartedIds = prefs.getStringSet("started_station_ids", emptySet()) ?: emptySet()
-            val allTasks = db.shiftDao().getAllTasksDirect()
+        // Nhận diện loại ca hiện tại và loại ca đã xoay gần nhất để chống spam thông báo
+        val currentIdentity = matchedStation?.name?.trim()?.lowercase(Locale.getDefault()) ?: "nghỉ"
+        val lastIdentity = prefs.getString(KEY_LAST_ROTATED_IDENTITY, null)
+        val isShiftChanged = lastIdentity == null || lastIdentity != currentIdentity
 
-            // Cancel alarms for previously started stations that are not the current matched station
+        // Lưu danh tính ca hiện tại
+        prefs.edit().putString(KEY_LAST_ROTATED_IDENTITY, currentIdentity).apply()
+
+        val shouldNotify = config.notifyOnSwitch && (!config.notifyOnlyOnShiftChange || isShiftChanged || forceImmediate)
+
+        if (matchedStation != null) {
+            // Kích hoạt ca làm việc này và hủy ca khác
+            val oldStartedIds = prefs.getStringSet("started_station_ids", emptySet()) ?: emptySet()
+
             oldStartedIds.filter { it != matchedStation.id }.forEach { oldStationId ->
                 val oldTasks = allTasks.filter { it.stationId == oldStationId }
                 oldTasks.forEach { task ->
@@ -293,41 +466,42 @@ object ShiftRotationManager {
                 }
             }
 
-            // Save new started station set
+            // Lưu ca đang hoạt động
             val newStartedIds = setOf(matchedStation.id)
             prefs.edit()
                 .putStringSet("started_station_ids", newStartedIds)
                 .putBoolean("is_shift_started", true)
                 .putString("selected_station_id", matchedStation.id)
-                .putString("active_shift_time", "Chu kỳ xoay ca")
+                .putString("active_shift_time", "Chu kỳ xoay ca ($effectiveStartTime)")
                 .apply()
 
-            // Schedule tasks for matched station
+            // Lên lịch các việc trong ca
             val currentTasks = allTasks.filter { it.stationId == matchedStation.id && !it.isHidden && !it.isCompleted }
             currentTasks.forEach { task ->
                 scheduleTaskAlarmDirect(context, task)
             }
 
             val cleanStationName = ReminderReceiver.cleanNotificationText(matchedStation.name)
-            val msg = "Hôm nay là $dayName (Tuần ${currentWeek + 1}): Đã tự động kích hoạt ca '$cleanStationName'"
+            val msg = "Hôm nay là $dayName (Tuần ${currentWeek + 1}): Đã tự động kích hoạt ca '$cleanStationName' (Bắt đầu lúc $effectiveStartTime)"
 
-            if (config.notifyOnSwitch) {
+            if (shouldNotify) {
                 sendRotationNotification(
                     context,
                     title = "Chu kỳ ca: Bắt đầu ca hôm nay",
                     message = msg
                 )
+            } else {
+                Log.d("ShiftRotationManager", "Cùng loại ca '$cleanStationName' với ngày trước. Đã im lặng làm mới tác vụ không gửi thông báo.")
             }
 
-            // Schedule check for tomorrow
-            scheduleNextRotationAlarm(context, config.switchTimeStr)
+            // Lên lịch cho ca tiếp theo
+            scheduleNextRotationAlarm(context, config)
 
             return@withContext Pair<ShiftStation?, String>(matchedStation, msg)
         } else {
-            // "Nghỉ" or no station matched -> Stop any currently active shifts so alarms do not ring on days off
+            // Nghỉ ngơi -> Dừng các ca cũ để không phát chuông
             val oldStartedIds = prefs.getStringSet("started_station_ids", emptySet()) ?: emptySet()
             if (oldStartedIds.isNotEmpty()) {
-                val allTasks = db.shiftDao().getAllTasksDirect()
                 oldStartedIds.forEach { oldStationId ->
                     val oldTasks = allTasks.filter { it.stationId == oldStationId }
                     oldTasks.forEach { task ->
@@ -343,23 +517,90 @@ object ShiftRotationManager {
             val isOff = assignment.stationId == null || assignment.targetStationName.trim().equals("nghỉ", ignoreCase = true)
             val cleanTargetName = ReminderReceiver.cleanNotificationText(assignment.targetStationName)
             val msg = "Hôm nay là $dayName (Tuần ${currentWeek + 1}): ${if (isOff) "Nghỉ ngơi" else cleanTargetName.ifBlank { "Nghỉ ngơi" }}"
-            if (config.notifyOnSwitch) {
+
+            if (shouldNotify) {
                 sendRotationNotification(
                     context,
                     title = "Chu kỳ ca: Ngày nghỉ",
                     message = msg
                 )
+            } else {
+                Log.d("ShiftRotationManager", "Cùng là ngày nghỉ với ngày trước. Đã im lặng không gửi thông báo trùng lặp.")
             }
-            scheduleNextRotationAlarm(context, config.switchTimeStr)
+
+            scheduleNextRotationAlarm(context, config)
             return@withContext Pair<ShiftStation?, String>(null, msg)
         }
     }
 
-    private fun scheduleTaskAlarmDirect(context: Context, task: com.example.data.ShiftTask) {
+    fun getNextRotationStatusSummary(
+        config: ShiftRotationConfig,
+        allTasks: List<ShiftTask> = emptyList()
+    ): String {
+        if (!config.isEnabled) {
+            return "Tự động xoay ca đang Tắt • Chạm để cài đặt"
+        }
+
+        val now = Calendar.getInstance()
+        val currentWeek = getWeekIndex(config.anchorMondayMillis, now.timeInMillis, config.cycleWeeks)
+        val dayOfWeek = getDayOfWeek1To7(now)
+
+        val assignment = config.assignments.find { it.weekIndex == currentWeek && it.dayOfWeek == dayOfWeek }
+        val targetStationName = assignment?.targetStationName?.ifBlank { "Nghỉ" } ?: (if (dayOfWeek in 6..7) "Nghỉ" else "ca ngày")
+        val targetStationId = assignment?.stationId
+        val effectiveStartTime = assignment?.customStartTime
+            ?: getEffectiveStartTime(config, targetStationName, targetStationId, allTasks)
+        val startMinutes = parseTimeToMinutes(effectiveStartTime) ?: (7 * 60 + 30)
+
+        val todayStartCal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, startMinutes / 60)
+            set(Calendar.MINUTE, startMinutes % 60)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+
+        val isOffToday = targetStationName.trim().equals("Nghỉ", ignoreCase = true) || targetStationName.trim().lowercase(Locale.getDefault()).contains("nghỉ")
+
+        // Nếu chưa đến giờ bắt đầu của ca hôm nay (ví dụ: sáng 11:08 trước ca đêm 15:00)
+        if (now.timeInMillis < todayStartCal.timeInMillis - 60_000L) {
+            return if (isOffToday) {
+                "Hôm nay: Ngày nghỉ (bắt đầu lúc $effectiveStartTime) • Chạm để tùy chỉnh"
+            } else {
+                "Sẽ bắt đầu ca mới lúc $effectiveStartTime ('$targetStationName') • Chạm để tùy chỉnh"
+            }
+        }
+
+        // Đã qua giờ bắt đầu ca hôm nay -> Tìm ca tiếp theo ở các ngày tới
+        var nextDayInfo = ""
+        for (offset in 1..7) {
+            val nextCal = Calendar.getInstance().apply {
+                add(Calendar.DAY_OF_YEAR, offset)
+            }
+            val nWeek = getWeekIndex(config.anchorMondayMillis, nextCal.timeInMillis, config.cycleWeeks)
+            val nDay = getDayOfWeek1To7(nextCal)
+            val nAssign = config.assignments.find { it.weekIndex == nWeek && it.dayOfWeek == nDay }
+            val nName = nAssign?.targetStationName?.ifBlank { "Nghỉ" } ?: (if (nDay in 6..7) "Nghỉ" else "ca ngày")
+            val nTime = nAssign?.customStartTime
+                ?: getEffectiveStartTime(config, nName, nAssign?.stationId, allTasks)
+            val dayLabel = if (offset == 1) "Ngày mai" else getDayName(nDay)
+            nextDayInfo = "$dayLabel lúc $nTime ('$nName')"
+            break
+        }
+
+        return if (isOffToday) {
+            if (nextDayInfo.isNotBlank()) "Hôm nay: Ngày nghỉ • Tiếp theo: $nextDayInfo • Chạm để tùy chỉnh"
+            else "Hôm nay: Ngày nghỉ • Chạm để tùy chỉnh"
+        } else {
+            if (nextDayInfo.isNotBlank()) "Đang trong '$targetStationName' • Tiếp theo: $nextDayInfo • Chạm để tùy chỉnh"
+            else "Đang trong '$targetStationName' (lúc $effectiveStartTime) • Chạm để tùy chỉnh"
+        }
+    }
+
+    private fun scheduleTaskAlarmDirect(context: Context, task: ShiftTask) {
         ShiftAlarmHelper.scheduleShiftTaskAlarm(context, task)
     }
 
-    private fun cancelTaskAlarmDirect(context: Context, task: com.example.data.ShiftTask) {
+    private fun cancelTaskAlarmDirect(context: Context, task: ShiftTask) {
         ShiftAlarmHelper.cancelShiftTaskAlarm(context, task)
     }
 
@@ -370,9 +611,10 @@ object ShiftRotationManager {
             val channel = NotificationChannel(
                 ROTATION_NOTIFICATION_CHANNEL_ID,
                 "Thông báo Chu kỳ Ca làm",
-                NotificationManager.IMPORTANCE_DEFAULT
+                NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = "Thông báo khi hệ thống tự động đổi ca theo chu kỳ tuần"
+                enableVibration(true)
             }
             notificationManager.createNotificationChannel(channel)
         }
@@ -398,6 +640,7 @@ object ShiftRotationManager {
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setLocalOnly(false)
             .extend(NotificationCompat.WearableExtender())
             .build()

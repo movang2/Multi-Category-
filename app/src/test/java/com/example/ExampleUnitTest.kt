@@ -56,6 +56,8 @@ class ExampleUnitTest {
 
     val multiWithH = helper.parseMultipleTimes("7h30, 9h20, 10h11, 12h18")
     assertEquals(listOf("07:30", "09:20", "10:11", "12:18"), multiWithH)
+  }
+
   @Test
   fun testExtractUserSpecifiedTasksWithMultipleTimes() {
     val service = AiScheduleService()
@@ -210,6 +212,26 @@ class ExampleUnitTest {
     assertEquals(15, plan.tasks[1].dayOffset)
     assertEquals(90, plan.tasks[2].dayOffset)
     assertTrue(plan.tasks[2].hasLoudAlarm)
+  }
+
+  @Test
+  fun testShiftRotationSmartStartTimes() {
+    val manager = com.example.utils.ShiftRotationManager
+    assertEquals(Pair(7 * 60 + 30, "07:30"), Pair(manager.parseTimeToMinutes("07:30"), manager.formatMinutesToTime(7 * 60 + 30)))
+    assertEquals(Pair(19 * 60, "19:00"), Pair(manager.parseTimeToMinutes("19h"), manager.formatMinutesToTime(19 * 60)))
+
+    val config = com.example.data.ShiftRotationConfig(
+      isEnabled = true,
+      cycleWeeks = 2,
+      stationStartTimes = mapOf("ca ngày" to "07:30", "ca đêm" to "19:00")
+    )
+    val dayStartTime = manager.getEffectiveStartTime(config, "ca ngày")
+    val nightStartTime = manager.getEffectiveStartTime(config, "ca đêm")
+    val offStartTime = manager.getEffectiveStartTime(config, "ngày nghỉ")
+
+    assertEquals("07:30", dayStartTime)
+    assertEquals("19:00", nightStartTime)
+    assertEquals("07:30", offStartTime)
   }
 }
 
