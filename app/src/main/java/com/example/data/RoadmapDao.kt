@@ -14,8 +14,11 @@ interface RoadmapDao {
     @Query("SELECT * FROM roadmaps WHERE id = :id")
     fun getRoadmapById(id: String): Flow<Roadmap?>
 
-    @Query("SELECT * FROM roadmap_tasks WHERE roadmapId = :roadmapId ORDER BY dayOffset ASC, scheduledTime ASC")
+    @Query("SELECT * FROM roadmap_tasks WHERE roadmapId = :roadmapId ORDER BY scheduledDate ASC, scheduledTime ASC, dayOffset ASC")
     fun getTasksForRoadmap(roadmapId: String): Flow<List<RoadmapTask>>
+
+    @Query("SELECT * FROM roadmap_tasks ORDER BY scheduledDate ASC, scheduledTime ASC")
+    fun getAllTasksFlow(): Flow<List<RoadmapTask>>
 
     @Query("SELECT * FROM roadmap_tasks ORDER BY scheduledDate ASC, scheduledTime ASC")
     suspend fun getAllTasksDirect(): List<RoadmapTask>

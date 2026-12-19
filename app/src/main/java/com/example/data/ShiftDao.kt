@@ -76,4 +76,17 @@ interface ShiftDao {
 
     @Query("DELETE FROM shift_handovers WHERE stationId = :stationId")
     suspend fun deleteHandoversForStation(stationId: String)
+
+    @Query("UPDATE shift_tasks SET stationId = :toStationId WHERE stationId = :fromStationId")
+    suspend fun moveTasksBetweenStations(fromStationId: String, toStationId: String)
+
+    @Query("UPDATE shift_handovers SET stationId = :toStationId, stationName = :toStationName WHERE stationId = :fromStationId")
+    suspend fun moveHandoversBetweenStations(fromStationId: String, toStationId: String, toStationName: String)
+
+    @Transaction
+    suspend fun mergeStationsTransaction(fromStation: ShiftStation, toStation: ShiftStation) {
+        moveTasksBetweenStations(fromStation.id, toStation.id)
+        moveHandoversBetweenStations(fromStation.id, toStation.id, toStation.name)
+        deleteStation(fromStation)
+    }
 }

@@ -34,6 +34,7 @@ import com.example.ai.AiRoadmapChatMessage
 import com.example.ai.AiRoadmapTaskStep
 import com.example.ai.RoadmapPlanType
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Locale
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
@@ -69,6 +70,277 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
                 @Suppress("UNCHECKED_CAST")
                 return NotesViewModel(repo, appCtx) as T
             }
+        }
+
+        fun resolveShiftMergePlan(
+            sourceStation: ShiftStation,
+            sourceTaskCount: Int,
+            targetStation: ShiftStation,
+            targetTaskCount: Int
+        ): ShiftMergePlan {
+            val keepSource = sourceTaskCount > targetTaskCount
+            return if (keepSource) {
+                ShiftMergePlan(
+                    keptStation = sourceStation,
+                    keptOriginalCount = sourceTaskCount,
+                    deletedStation = targetStation,
+                    deletedOriginalCount = targetTaskCount,
+                    isEqualCount = false
+                )
+            } else {
+                ShiftMergePlan(
+                    keptStation = targetStation,
+                    keptOriginalCount = targetTaskCount,
+                    deletedStation = sourceStation,
+                    deletedOriginalCount = sourceTaskCount,
+                    isEqualCount = (sourceTaskCount == targetTaskCount)
+                )
+            }
+        }
+
+        fun isRoadmapDateBeforeToday(scheduledDate: String, todayDateStr: String): Boolean {
+            if (scheduledDate.isBlank() || todayDateStr.isBlank()) return false
+            return try {
+                val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
+                val taskDate = sdf.parse(scheduledDate.trim())
+                val todayDate = sdf.parse(todayDateStr.trim())
+                if (taskDate != null && todayDate != null) {
+                    taskDate.before(todayDate)
+                } else {
+                    scheduledDate.trim() < todayDateStr.trim()
+                }
+            } catch (e: Exception) {
+                scheduledDate.trim() < todayDateStr.trim()
+            }
+        }
+
+        fun isRoadmapTaskAutoHidden(task: RoadmapTask, todayDateStr: String): Boolean {
+            return task.isCompleted || isRoadmapDateBeforeToday(task.scheduledDate, todayDateStr)
+        }
+
+        fun isRoadmapEntirelyPast(roadmap: Roadmap, tasks: List<RoadmapTask>, todayDateStr: String): Boolean {
+            if (tasks.isNotEmpty()) {
+                return tasks.all { isRoadmapDateBeforeToday(it.scheduledDate, todayDateStr) }
+            }
+            return try {
+                val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
+                val start = sdf.parse(roadmap.startDate.trim()) ?: return false
+                val cal = Calendar.getInstance().apply {
+                    time = start
+                    add(Calendar.DAY_OF_YEAR, (roadmap.totalDays - 1).coerceAtLeast(0))
+                }
+                val endDateStr = sdf.format(cal.time)
+                isRoadmapDateBeforeToday(endDateStr, todayDateStr)
+            } catch (e: Exception) {
+                false
+            }
+        }
+
+        data class RoadmapDailyDigestResult(
+            val targetDate: String?,
+            val isToday: Boolean,
+            val daysUntilTarget: Int,
+            val pendingTasks: List<RoadmapTask>,
+            val completedTodayTasks: List<RoadmapTask>
+        )
+
+        fun parseRoadmapDateMillis(dateStr: String): Long? {
+            if (dateStr.isBlank()) return null
+            return try {
+                val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
+                sdf.parse(dateStr.trim())?.time
+            } catch (e: Exception) {
+                null
+            }
+        }
+
+        private fun normalizeRoadmapTimeKey(timeStr: String): String {
+            val clean = timeStr.trim()
+            val parts = clean.split(":")
+            val h = parts.getOrNull(0)?.toIntOrNull() ?: return clean
+            val m = parts.getOrNull(1)?.toIntOrNull() ?: 0
+            return String.format(Locale.US, "%02d:%02d", h, m)
+        }
+
+        fun buildRoadmapDailyDigest(
+            tasks: List<RoadmapTask>,
+            allowedRoadmapIds: Set<String>,
+            todayDateStr: String
+        ): RoadmapDailyDigestResult {
+            val todayClean = todayDateStr.trim()
+            val scopedTasks = if (allowedRoadmapIds.isEmpty()) {
+                emptyList()
+            } else {
+                tasks.filter { it.roadmapId in allowedRoadmapIds }
+            }
+
+            val timeComparator = Comparator<RoadmapTask> { a, b ->
+                val cmpTime = normalizeRoadmapTimeKey(a.scheduledTime)
+                    .compareTo(normalizeRoadmapTimeKey(b.scheduledTime))
+                if (cmpTime != 0) cmpTime else a.title.compareTo(b.title, ignoreCase = true)
+            }
+
+            val completedTodayTasks = scopedTasks
+                .filter { it.isCompleted && it.scheduledDate.trim() == todayClean }
+                .sortedWith(timeComparator)
+
+            val upcomingPending = scopedTasks
+                .filter { !it.isCompleted && !isRoadmapDateBeforeToday(it.scheduledDate, todayClean) }
+
+            val todayPending = upcomingPending
+                .filter { it.scheduledDate.trim() == todayClean }
+                .sortedWith(timeComparator)
+
+            if (todayPending.isNotEmpty()) {
+                return RoadmapDailyDigestResult(
+                    targetDate = todayClean,
+                    isToday = true,
+                    daysUntilTarget = 0,
+                    pendingTasks = todayPending,
+                    completedTodayTasks = completedTodayTasks
+                )
+            }
+
+            val nearestTask = upcomingPending.minWithOrNull { a, b ->
+                val ma = parseRoadmapDateMillis(a.scheduledDate)
+                val mb = parseRoadmapDateMillis(b.scheduledDate)
+                when {
+                    ma != null && mb != null -> ma.compareTo(mb)
+                    else -> a.scheduledDate.trim().compareTo(b.scheduledDate.trim())
+                }
+            }
+
+            if (nearestTask == null) {
+                return RoadmapDailyDigestResult(
+                    targetDate = if (completedTodayTasks.isNotEmpty()) todayClean else null,
+                    isToday = completedTodayTasks.isNotEmpty(),
+                    daysUntilTarget = 0,
+                    pendingTasks = emptyList(),
+                    completedTodayTasks = completedTodayTasks
+                )
+            }
+
+            val nearestDate = nearestTask.scheduledDate.trim()
+            val nearestTasks = upcomingPending
+                .filter { it.scheduledDate.trim() == nearestDate }
+                .sortedWith(timeComparator)
+
+            val todayMs = parseRoadmapDateMillis(todayClean)
+            val nearestMs = parseRoadmapDateMillis(nearestDate)
+            val daysUntil = if (todayMs != null && nearestMs != null && nearestMs > todayMs) {
+                kotlin.math.round((nearestMs - todayMs) / (1000.0 * 60 * 60 * 24)).toInt().coerceAtLeast(1)
+            } else {
+                1
+            }
+
+            return RoadmapDailyDigestResult(
+                targetDate = nearestDate,
+                isToday = false,
+                daysUntilTarget = daysUntil,
+                pendingTasks = nearestTasks,
+                completedTodayTasks = completedTodayTasks
+            )
+        }
+
+        /**
+         * Sắp xếp toàn bộ mốc công việc (AI tạo lẫn tự thêm thủ công) thành 1 danh sách chung:
+         * - Việc chưa xong từ hôm nay trở đi xếp lên trước, ngày gần nhất -> xa dần, cùng ngày xếp theo giờ sớm -> muộn.
+         * - Việc đã qua ngày hoặc đã xong (nếu người dùng bật hiển thị) xếp ở phía dưới, mới nhất lên trước.
+         */
+        fun sortRoadmapTasksNearestFirst(
+            tasks: List<RoadmapTask>,
+            todayDateStr: String
+        ): List<RoadmapTask> {
+            val todayClean = todayDateStr.trim()
+            return tasks.sortedWith { a, b ->
+                val aPastOrDone = a.isCompleted || isRoadmapDateBeforeToday(a.scheduledDate, todayClean)
+                val bPastOrDone = b.isCompleted || isRoadmapDateBeforeToday(b.scheduledDate, todayClean)
+                if (aPastOrDone != bPastOrDone) {
+                    return@sortedWith if (aPastOrDone) 1 else -1
+                }
+
+                val ma = parseRoadmapDateMillis(a.scheduledDate)
+                val mb = parseRoadmapDateMillis(b.scheduledDate)
+                val dateCmp = when {
+                    ma != null && mb != null -> ma.compareTo(mb)
+                    else -> a.scheduledDate.trim().compareTo(b.scheduledDate.trim())
+                }
+                if (dateCmp != 0) {
+                    return@sortedWith if (aPastOrDone) -dateCmp else dateCmp
+                }
+
+                val ta = normalizeRoadmapTimeKey(a.scheduledTime)
+                val tb = normalizeRoadmapTimeKey(b.scheduledTime)
+                val timeCmp = ta.compareTo(tb)
+                if (timeCmp != 0) {
+                    return@sortedWith if (aPastOrDone) -timeCmp else timeCmp
+                }
+
+                val offsetCmp = a.dayOffset.compareTo(b.dayOffset)
+                if (offsetCmp != 0) offsetCmp else a.title.compareTo(b.title, ignoreCase = true)
+            }
+        }
+
+        /**
+         * Tạo danh sách ô ngày cho 1 tháng (bắt đầu từ Thứ 2 -> Chủ Nhật),
+         * mỗi phần tử là chuỗi "yyyy-MM-dd" hoặc null (ô trống đầu/cuối tháng).
+         */
+        fun buildCalendarMonthCells(year: Int, monthZeroBased: Int): List<String?> {
+            val cal = java.util.Calendar.getInstance().apply {
+                clear()
+                set(java.util.Calendar.YEAR, year)
+                set(java.util.Calendar.MONTH, monthZeroBased)
+                set(java.util.Calendar.DAY_OF_MONTH, 1)
+            }
+            val daysInMonth = cal.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+            // Calendar.DAY_OF_WEEK: SUNDAY=1, MONDAY=2, ..., SATURDAY=7 -> chuyển sang Mon=0..Sun=6
+            val firstDow = cal.get(java.util.Calendar.DAY_OF_WEEK)
+            val leadingEmpty = (firstDow + 5) % 7
+
+            val cells = mutableListOf<String?>()
+            repeat(leadingEmpty) { cells.add(null) }
+            for (day in 1..daysInMonth) {
+                cells.add(String.format(Locale.US, "%04d-%02d-%02d", year, monthZeroBased + 1, day))
+            }
+            val trailingEmpty = (7 - (cells.size % 7)) % 7
+            repeat(trailingEmpty) { cells.add(null) }
+            return cells
+        }
+
+        /**
+         * Nhóm toàn bộ công việc lộ trình theo ngày "yyyy-MM-dd", mỗi ngày sắp xếp theo giờ tăng dần.
+         */
+        fun groupRoadmapTasksByDate(tasks: List<RoadmapTask>): Map<String, List<RoadmapTask>> {
+            return tasks
+                .filter { it.scheduledDate.isNotBlank() }
+                .groupBy { it.scheduledDate.trim() }
+                .mapValues { (_, dayTasks) ->
+                    dayTasks.sortedWith { a, b ->
+                        if (a.isCompleted != b.isCompleted) {
+                            return@sortedWith if (a.isCompleted) 1 else -1
+                        }
+                        val timeCmp = normalizeRoadmapTimeKey(a.scheduledTime)
+                            .compareTo(normalizeRoadmapTimeKey(b.scheduledTime))
+                        if (timeCmp != 0) timeCmp else a.title.compareTo(b.title, ignoreCase = true)
+                    }
+                }
+        }
+
+        fun formatVietnameseDateWithWeekday(dateStr: String): String {
+            val ms = parseRoadmapDateMillis(dateStr) ?: return dateStr
+            val cal = java.util.Calendar.getInstance().apply { timeInMillis = ms }
+            val weekday = when (cal.get(java.util.Calendar.DAY_OF_WEEK)) {
+                java.util.Calendar.MONDAY -> "Thứ Hai"
+                java.util.Calendar.TUESDAY -> "Thứ Ba"
+                java.util.Calendar.WEDNESDAY -> "Thứ Tư"
+                java.util.Calendar.THURSDAY -> "Thứ Năm"
+                java.util.Calendar.FRIDAY -> "Thứ Sáu"
+                java.util.Calendar.SATURDAY -> "Thứ Bảy"
+                java.util.Calendar.SUNDAY -> "Chủ Nhật"
+                else -> ""
+            }
+            val displayDate = SimpleDateFormat("dd/MM/yyyy", Locale.US).format(cal.time)
+            return if (weekday.isNotBlank()) "$weekday, $displayDate" else displayDate
         }
     }
 
@@ -114,6 +386,16 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
     val targetQuickNoteId = MutableStateFlow<String?>(null)
     fun setTargetQuickNoteId(id: String?) {
         targetQuickNoteId.value = id
+    }
+
+    val targetShiftTaskLaunch = MutableStateFlow<Pair<String?, String>?>(null)
+    fun setTargetShiftTaskLaunch(stationId: String?, taskId: String?) {
+        targetShiftTaskLaunch.value = if (taskId.isNullOrBlank()) null else Pair(stationId, taskId)
+    }
+
+    val targetRoadmapTaskLaunch = MutableStateFlow<Pair<String?, String>?>(null)
+    fun setTargetRoadmapTaskLaunch(roadmapId: String?, taskId: String?) {
+        targetRoadmapTaskLaunch.value = if (taskId.isNullOrBlank()) null else Pair(roadmapId, taskId)
     }
 
     val filteredQuickNotes: StateFlow<List<QuickNote>> = combine(
@@ -482,8 +764,55 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
                 if (selectedCategory.value == null && backupData.categories.isNotEmpty()) {
                     selectedCategory.value = backupData.categories.first()
                 }
-                if (selectedRoadmapId.value == null && backupData.roadmaps.isNotEmpty()) {
-                    selectedRoadmapId.value = backupData.roadmaps.first().id
+
+                // Khôi phục cấu hình xoay ca tự động nếu có trong file ZIP
+                if (!backupData.shiftRotationConfigJson.isNullOrBlank()) {
+                    try {
+                        val prefs = context.getSharedPreferences("notes_app_prefs", Context.MODE_PRIVATE)
+                        prefs.edit().putString("shift_rotation_config_json", backupData.shiftRotationConfigJson).apply()
+
+                        if (!backupData.activeShiftStateJson.isNullOrBlank()) {
+                            val activeObj = org.json.JSONObject(backupData.activeShiftStateJson)
+                            val editor = prefs.edit()
+                            if (activeObj.has("is_shift_started")) {
+                                val started = activeObj.optBoolean("is_shift_started", false)
+                                editor.putBoolean("is_shift_started", started)
+                                isShiftStarted.value = started
+                            }
+                            if (activeObj.has("selected_station_id")) {
+                                val stId = activeObj.optString("selected_station_id", "")
+                                if (stId.isNotBlank()) {
+                                    editor.putString("selected_station_id", stId)
+                                    selectedStationId.value = stId
+                                }
+                            }
+                            if (activeObj.has("active_shift_time")) {
+                                editor.putString("active_shift_time", activeObj.optString("active_shift_time", ""))
+                            }
+                            if (activeObj.has("started_station_ids")) {
+                                val arr = activeObj.optJSONArray("started_station_ids")
+                                if (arr != null) {
+                                    val set = mutableSetOf<String>()
+                                    for (i in 0 until arr.length()) {
+                                        set.add(arr.getString(i))
+                                    }
+                                    editor.putStringSet("started_station_ids", set)
+                                    startedStationIds.value = set
+                                }
+                            }
+                            editor.apply()
+                        }
+
+                        reloadShiftRotationConfig(context)
+                        val loadedConfig = com.example.utils.ShiftRotationManager.loadConfig(context)
+                        if (loadedConfig.isEnabled) {
+                            com.example.utils.ShiftRotationManager.scheduleNextRotationAlarm(context, loadedConfig)
+                        } else {
+                            com.example.utils.ShiftRotationManager.cancelRotationAlarm(context)
+                        }
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                    }
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -498,7 +827,8 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
         text: String,
         pinned: Boolean = false,
         hasNotification: Boolean = false,
-        reminderTime: Long? = null
+        reminderTime: Long? = null,
+        hasLoudAlarm: Boolean = false
     ) {
         viewModelScope.launch {
             try {
@@ -524,7 +854,8 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
                     updatedAt = System.currentTimeMillis(),
                     hasNotification = validReminder,
                     reminderTime = if (validReminder) reminderTime else null,
-                    isNotificationTriggered = isTriggered
+                    isNotificationTriggered = isTriggered,
+                    hasLoudAlarm = validReminder && hasLoudAlarm
                 )
                 repository.insertQuickNote(quickNote)
 
@@ -534,6 +865,21 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
                 if (context != null) {
                     QuickNoteAlarmHelper.updateWidget(context)
                 }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+    }
+
+    fun toggleQuickNoteLoudAlarm(context: Context, note: QuickNote) {
+        viewModelScope.launch {
+            try {
+                val newLoud = !note.hasLoudAlarm
+                val updated = note.copy(
+                    hasLoudAlarm = newLoud,
+                    updatedAt = System.currentTimeMillis()
+                )
+                QuickNoteAlarmHelper.saveOrUpdateNote(context.applicationContext, updated)
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -589,6 +935,7 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
             val updated = note.copy(
                 hasNotification = valid,
                 reminderTime = if (valid) newReminderTime else null,
+                hasLoudAlarm = if (valid) note.hasLoudAlarm else false,
                 isNotificationTriggered = false,
                 updatedAt = System.currentTimeMillis()
             )
@@ -667,14 +1014,18 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
             try {
                 allShiftStations.collect { stations ->
                     if (stations.isNotEmpty()) {
+                        val activeStations = stations.filter { it.isActive }
+                        val pool = if (activeStations.isNotEmpty()) activeStations else stations
                         val currentId = selectedStationId.value
+                        val currentStation = stations.find { it.id == currentId }
                         val started = startedStationIds.value
-                        val startedStation = stations.firstOrNull { started.contains(it.id) }
+                        val startedStation = pool.firstOrNull { started.contains(it.id) }
+                            ?: stations.firstOrNull { started.contains(it.id) }
                         if (startedStation != null && (currentId == null || !started.contains(currentId))) {
                             selectedStationId.value = startedStation.id
                             prefs?.edit()?.putString("selected_station_id", startedStation.id)?.apply()
-                        } else if (currentId == null || stations.none { it.id == currentId }) {
-                            val firstId = stations.first().id
+                        } else if (currentId == null || currentStation == null || (activeStations.isNotEmpty() && !currentStation.isActive)) {
+                            val firstId = pool.first().id
                             selectedStationId.value = firstId
                             prefs?.edit()?.putString("selected_station_id", firstId)?.apply()
                         }
@@ -705,7 +1056,8 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
         if (started.isNotEmpty()) {
             val currentId = selectedStationId.value
             if (currentId == null || !started.contains(currentId)) {
-                val activeStation = stations.firstOrNull { started.contains(it.id) }
+                val activeStation = stations.firstOrNull { it.isActive && started.contains(it.id) }
+                    ?: stations.firstOrNull { started.contains(it.id) }
                 if (activeStation != null) {
                     selectStation(activeStation.id)
                 }
@@ -840,7 +1192,8 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
         isHidden: Boolean = false,
         actionType: String = "",
         targetPackageName: String = "",
-        targetAppName: String = ""
+        targetAppName: String = "",
+        activeDaysOfWeek: String = ""
     ) {
         viewModelScope.launch {
             val timeList = parseMultipleTimes(timeScheduled)
@@ -869,7 +1222,8 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
                 isHidden = isHidden,
                 actionType = actionType,
                 targetPackageName = targetPackageName,
-                targetAppName = targetAppName
+                targetAppName = targetAppName,
+                activeDaysOfWeek = activeDaysOfWeek
             )
 
             // Nếu sửa việc cũ, hủy alarm cũ trước khi lưu và đặt lại
@@ -906,7 +1260,8 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
                         isHidden = isHidden,
                         actionType = actionType,
                         targetPackageName = targetPackageName,
-                        targetAppName = targetAppName
+                        targetAppName = targetAppName,
+                        activeDaysOfWeek = activeDaysOfWeek
                     )
                     repository.insertTask(extraTask)
 
@@ -960,28 +1315,108 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
         }
     }
 
-    fun saveShiftStation(id: String? = null, name: String, icon: String, description: String, qrCode: String) {
+    fun saveShiftStation(
+        id: String? = null,
+        name: String,
+        icon: String,
+        description: String,
+        qrCode: String,
+        isActive: Boolean? = null,
+        context: Context? = null
+    ) {
         viewModelScope.launch {
             val stationId = id ?: java.util.UUID.randomUUID().toString()
+            val existing = if (id != null) repository.getStationById(stationId) else null
+            val resolvedIsActive = isActive ?: (existing?.isActive ?: true)
+
+            if (!resolvedIsActive && startedStationIds.value.contains(stationId)) {
+                endShiftForStation(stationId, context ?: appContext)
+            }
+
             val station = ShiftStation(
                 id = stationId,
                 name = name,
                 icon = icon,
                 description = description,
-                qrCode = if (qrCode.isBlank()) "STATION_${name.uppercase().replace(" ", "_")}" else qrCode
+                qrCode = if (qrCode.isBlank()) "STATION_${name.uppercase().replace(" ", "_")}" else qrCode,
+                isActive = resolvedIsActive
             )
             repository.insertStation(station)
-            selectedStationId.value = stationId
-            prefs?.edit()?.putString("selected_station_id", stationId)?.apply()
+
+            if (resolvedIsActive) {
+                selectedStationId.value = stationId
+                prefs?.edit()?.putString("selected_station_id", stationId)?.apply()
+            } else if (selectedStationId.value == stationId) {
+                val remainingActive = repository.getAllShiftStationsDirect().firstOrNull { it.isActive && it.id != stationId }
+                val fallbackId = remainingActive?.id ?: stationId
+                selectedStationId.value = fallbackId
+                prefs?.edit()?.putString("selected_station_id", fallbackId)?.apply()
+            }
+        }
+    }
+
+    fun hideShiftStation(
+        context: Context,
+        station: ShiftStation,
+        onComplete: ((Boolean) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val wasRunning = startedStationIds.value.contains(station.id)
+            if (wasRunning) {
+                val newSet = startedStationIds.value - station.id
+                startedStationIds.value = newSet
+                isShiftStarted.value = newSet.isNotEmpty()
+                prefs?.edit()
+                    ?.putStringSet("started_station_ids", HashSet(newSet))
+                    ?.putBoolean("is_shift_started", newSet.isNotEmpty())
+                    ?.commit()
+
+                val dbTasks = repository.getTasksForStationDirect(station.id)
+                dbTasks.forEach { task ->
+                    cancelShiftTaskAlarm(context, task)
+                }
+            }
+
+            repository.insertStation(station.copy(isActive = false))
+
+            if (selectedStationId.value == station.id) {
+                val nextVisible = repository.getAllShiftStationsDirect().firstOrNull { it.isActive && it.id != station.id }
+                val nextId = nextVisible?.id
+                selectedStationId.value = nextId
+                prefs?.edit()?.putString("selected_station_id", nextId ?: "")?.apply()
+            }
+
+            onComplete?.invoke(wasRunning)
+        }
+    }
+
+    fun unhideShiftStation(
+        context: Context,
+        station: ShiftStation,
+        startShiftImmediately: Boolean = false
+    ) {
+        selectStation(station.id, context)
+        viewModelScope.launch {
+            repository.insertStation(station.copy(isActive = true))
+            if (startShiftImmediately) {
+                startShiftForStation(station.id, context = context, resetCompleted = true)
+            }
         }
     }
 
     fun deleteShiftStation(station: ShiftStation) {
         viewModelScope.launch {
+            val ctx = appContext
+            if (ctx != null) {
+                val dbTasks = repository.getTasksForStationDirect(station.id)
+                dbTasks.forEach { task ->
+                    cancelShiftTaskAlarm(ctx, task)
+                }
+            }
             repository.deleteStationAndRelatedData(station)
             val remaining = repository.getAllShiftStationsDirect()
             if (selectedStationId.value == station.id) {
-                val nextId = remaining.firstOrNull()?.id
+                val nextId = remaining.firstOrNull { it.isActive }?.id ?: remaining.firstOrNull()?.id
                 selectedStationId.value = nextId
                 prefs?.edit()?.putString("selected_station_id", nextId ?: "")?.apply()
             }
@@ -994,6 +1429,111 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
                 ?.apply()
         }
     }
+
+    data class ShiftMergeOutcome(
+        val keptStation: ShiftStation,
+        val deletedStation: ShiftStation,
+        val movedTaskCount: Int,
+        val totalTaskCount: Int
+    )
+
+    fun mergeShiftStations(
+        context: Context,
+        sourceStationId: String,
+        targetStationId: String,
+        onResult: ((ShiftMergeOutcome?) -> Unit)? = null
+    ) {
+        if (sourceStationId == targetStationId) {
+            onResult?.invoke(null)
+            return
+        }
+        viewModelScope.launch {
+            val sourceStation = repository.getStationById(sourceStationId)
+            val targetStation = repository.getStationById(targetStationId)
+            if (sourceStation == null || targetStation == null) {
+                onResult?.invoke(null)
+                return@launch
+            }
+
+            val sourceTasks = repository.getTasksForStationDirect(sourceStationId)
+            val targetTasks = repository.getTasksForStationDirect(targetStationId)
+
+            val plan = resolveShiftMergePlan(
+                sourceStation = sourceStation,
+                sourceTaskCount = sourceTasks.size,
+                targetStation = targetStation,
+                targetTaskCount = targetTasks.size
+            )
+            val stationToKeep = plan.keptStation
+            val stationToDelete = plan.deletedStation
+            val tasksToMove = if (stationToDelete.id == sourceStation.id) sourceTasks else targetTasks
+
+            val ctx = context ?: appContext
+            if (ctx != null) {
+                tasksToMove.forEach { task ->
+                    cancelShiftTaskAlarm(ctx, task)
+                }
+            }
+
+            repository.mergeShiftStations(fromStation = stationToDelete, toStation = stationToKeep)
+
+            val wasDeletedStarted = startedStationIds.value.contains(stationToDelete.id)
+            val isKeptStarted = startedStationIds.value.contains(stationToKeep.id)
+            if (wasDeletedStarted) {
+                val newStarted = startedStationIds.value - stationToDelete.id
+                startedStationIds.value = newStarted
+                isShiftStarted.value = newStarted.isNotEmpty()
+                prefs?.edit()
+                    ?.putStringSet("started_station_ids", HashSet(newStarted))
+                    ?.putBoolean("is_shift_started", newStarted.isNotEmpty())
+                    ?.apply()
+            }
+
+            if (ctx != null && isKeptStarted) {
+                tasksToMove.filter { !it.isHidden && !it.isCompleted }.forEach { movedTask ->
+                    val updatedTask = movedTask.copy(stationId = stationToKeep.id)
+                    com.example.utils.ShiftAlarmHelper.scheduleShiftTaskAlarm(ctx, updatedTask, stationToKeep.name)
+                }
+            }
+
+            if (selectedStationId.value == stationToDelete.id) {
+                selectedStationId.value = stationToKeep.id
+                prefs?.edit()?.putString("selected_station_id", stationToKeep.id)?.apply()
+            }
+
+            val currentRotation = shiftRotationConfig.value
+            val hasDeletedInRotation = currentRotation.assignments.any { it.stationId == stationToDelete.id }
+            if (hasDeletedInRotation) {
+                val updatedAssignments = currentRotation.assignments.map { assign ->
+                    if (assign.stationId == stationToDelete.id) {
+                        assign.copy(stationId = stationToKeep.id, targetStationName = stationToKeep.name)
+                    } else {
+                        assign
+                    }
+                }
+                val updatedConfig = currentRotation.copy(assignments = updatedAssignments)
+                ShiftRotationManager.saveConfig(context, updatedConfig)
+                shiftRotationConfig.value = updatedConfig
+            }
+
+            onResult?.invoke(
+                ShiftMergeOutcome(
+                    keptStation = stationToKeep,
+                    deletedStation = stationToDelete,
+                    movedTaskCount = tasksToMove.size,
+                    totalTaskCount = sourceTasks.size + targetTasks.size
+                )
+            )
+        }
+    }
+
+    data class ShiftMergePlan(
+        val keptStation: ShiftStation,
+        val keptOriginalCount: Int,
+        val deletedStation: ShiftStation,
+        val deletedOriginalCount: Int,
+        val isEqualCount: Boolean
+    )
 
     suspend fun exportAllDataToZip(context: Context): java.io.File? {
         val cats = repository.getCategoriesDirect()
@@ -1202,7 +1742,7 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
         aiChatMessages.value = listOf(initialAiGreeting)
     }
 
-    fun generateExternalPrompt(topic: String, startTime: String = "07:30", endTime: String = "22:00"): String {
+    fun generateExternalPrompt(topic: String, startTime: String = "", endTime: String = ""): String {
         return aiScheduleService.generateExternalPrompt(topic, startTime, endTime)
     }
 
@@ -1232,6 +1772,11 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
         startShiftImmediately: Boolean = false
     ) {
         viewModelScope.launch {
+            val targetStation = repository.getStationById(stationId)
+            if (startShiftImmediately && targetStation != null && !targetStation.isActive) {
+                repository.insertStation(targetStation.copy(isActive = true))
+            }
+
             val isAlreadyStarted = startedStationIds.value.contains(stationId)
             steps.forEach { step ->
                 val timeList = parseMultipleTimes(step.timeScheduled)
@@ -1265,7 +1810,9 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
                     }
                 }
             }
-            selectStation(stationId, context)
+            if (targetStation?.isActive != false || startShiftImmediately) {
+                selectStation(stationId, context)
+            }
 
             if (startShiftImmediately && !isAlreadyStarted) {
                 startShiftForStation(stationId, "Lịch trình AI", context)
@@ -1298,20 +1845,25 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
         stationName: String,
         stationIcon: String = "✨",
         steps: List<AiScheduleStep>,
-        startShiftImmediately: Boolean = false
+        startShiftImmediately: Boolean = false,
+        saveToHidden: Boolean = false
     ) {
         viewModelScope.launch {
             val newStationId = java.util.UUID.randomUUID().toString()
+            val shouldStartImmediately = startShiftImmediately && !saveToHidden
             val station = ShiftStation(
                 id = newStationId,
                 name = stationName.ifBlank { "Lịch trình AI" },
                 icon = stationIcon.ifBlank { "✨" },
                 description = "Lập bởi Trợ lý AI",
-                qrCode = "STATION_${newStationId.take(8)}"
+                qrCode = "STATION_${newStationId.take(8)}",
+                isActive = !saveToHidden
             )
             repository.insertStation(station)
-            selectedStationId.value = newStationId
-            prefs?.edit()?.putString("selected_station_id", newStationId)?.apply()
+            if (!saveToHidden) {
+                selectedStationId.value = newStationId
+                prefs?.edit()?.putString("selected_station_id", newStationId)?.apply()
+            }
 
             val insertedTasks = mutableListOf<ShiftTask>()
             steps.forEach { step ->
@@ -1342,7 +1894,7 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
                 }
             }
 
-            if (startShiftImmediately) {
+            if (shouldStartImmediately) {
                 startShiftForStation(newStationId, "Lịch trình AI", context)
                 insertedTasks.filter { !it.isHidden && !it.isCompleted }.forEach { task ->
                     scheduleShiftTaskAlarm(context, task)
@@ -1529,10 +2081,13 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
     val allRoadmaps: StateFlow<List<Roadmap>> = repository.allRoadmaps
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    val allRoadmapTasks: StateFlow<List<RoadmapTask>> = repository.allRoadmapTasks
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     val selectedRoadmapId = MutableStateFlow<String?>(null)
 
     val selectedRoadmap: StateFlow<Roadmap?> = combine(allRoadmaps, selectedRoadmapId) { roadmaps, id ->
-        if (id != null) roadmaps.find { it.id == id } else roadmaps.firstOrNull()
+        if (id != null) roadmaps.find { it.id == id } else null
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -1598,7 +2153,7 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
     fun generateExternalRoadmapPrompt(
         topic: String,
         startDate: String = "2026-10-29",
-        durationDays: Int = 90,
+        durationDays: Int? = null,
         category: String = "Nông nghiệp",
         planType: RoadmapPlanType = RoadmapPlanType.AUTO
     ): String {
@@ -1607,7 +2162,7 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
 
     fun analyzeRoadmapIntent(
         topic: String,
-        currentDurationDays: Int = 90,
+        currentDurationDays: Int? = null,
         selectedPlanType: RoadmapPlanType = RoadmapPlanType.AUTO
     ): AiScheduleService.RoadmapIntentAnalysis {
         return aiScheduleService.analyzeRoadmapIntent(topic, currentDurationDays, selectedPlanType)
@@ -1726,6 +2281,30 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
         }
     }
 
+    fun setRoadmapAllTasksLoudAlarm(roadmapId: String, enableLoud: Boolean, context: Context) {
+        viewModelScope.launch {
+            val tasks = repository.getAllRoadmapTasksDirect().filter { it.roadmapId == roadmapId }
+            if (tasks.isEmpty()) return@launch
+
+            val updatedTasks = tasks.map { task ->
+                if (enableLoud) {
+                    task.copy(hasLoudAlarm = true, hasReminder = true)
+                } else {
+                    task.copy(hasLoudAlarm = false)
+                }
+            }
+            repository.insertRoadmapTasks(updatedTasks)
+
+            updatedTasks.forEachIndexed { idx, updated ->
+                val oldTask = tasks[idx]
+                cancelRoadmapTaskAlarm(context, oldTask)
+                if (!updated.isCompleted && updated.hasReminder) {
+                    scheduleRoadmapTaskAlarm(context, updated)
+                }
+            }
+        }
+    }
+
     fun deleteRoadmapTask(task: RoadmapTask, context: Context) {
         viewModelScope.launch {
             cancelRoadmapTaskAlarm(context, task)
@@ -1779,7 +2358,7 @@ class NotesViewModel(val repository: NoteRepository, val appContext: Context? = 
             val intent = Intent(context, ReminderReceiver::class.java).apply {
                 putExtra("NOTE_ID", task.id)
                 putExtra("NOTE_TEXT", "${task.title}\n${task.instruction}")
-                putExtra("CATEGORY_NAME", "${task.phase} (${task.scheduledTime})")
+                putExtra("CATEGORY_NAME", "Lộ trình (${task.scheduledTime})")
                 putExtra("IS_ROADMAP_TASK", true)
                 putExtra("ROADMAP_ID", task.roadmapId)
                 putExtra("HAS_LOUD_ALARM", task.hasLoudAlarm)

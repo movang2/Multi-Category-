@@ -28,7 +28,8 @@ data class ShiftTask(
     val isHidden: Boolean = false, // Ẩn/Hiện: Nếu ẩn thì không tạo thông báo dù có bắt đầu ca hay không; nếu hiện thì thông báo bình thường khi đã bắt đầu ca
     val actionType: String = "", // "", "OPEN_APP", "LOCK_SCREEN"
     val targetPackageName: String = "", // Tên package của app cần mở (vd: com.zhiliaoapp.musically cho TikTok)
-    val targetAppName: String = "" // Tên hiển thị của app (vd: TikTok, YouTube)
+    val targetAppName: String = "", // Tên hiển thị của app (vd: TikTok, YouTube)
+    val activeDaysOfWeek: String = "" // Rỗng = phát tất cả các ngày; hoặc danh sách thứ 1..7 (1=T2 .. 7=CN), vd "1,2"
 )
 
 @Entity(tableName = "shift_handovers")

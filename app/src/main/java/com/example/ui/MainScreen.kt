@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -75,8 +76,7 @@ fun MainScreen(
     onExportZip: (java.io.File) -> Unit,
     onRequestIgnoreBattery: () -> Unit,
     modifier: Modifier = Modifier,
-    launchNoteId: String? = null,
-    isQuickNoteLaunch: Boolean = false,
+    launchRequest: com.example.utils.NotificationLaunchRequest? = null,
     onHandledLaunch: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -94,16 +94,9 @@ fun MainScreen(
     var currentTab by remember { mutableStateOf("notes") }
 
     val allQuickNotes by viewModel.allQuickNotesList.collectAsStateWithLifecycle()
-    LaunchedEffect(launchNoteId, isQuickNoteLaunch, allQuickNotes) {
-        if (launchNoteId != null) {
-            val qn = allQuickNotes.find { it.id == launchNoteId }
-            if (isQuickNoteLaunch || qn != null) {
-                currentTab = "quick_notes"
-                viewModel.setTargetQuickNoteId(launchNoteId)
-                onHandledLaunch()
-            }
-        }
-    }
+    val allShiftTasks by viewModel.allShiftTasks.collectAsStateWithLifecycle()
+    val allRoadmapTasks by viewModel.allRoadmapTasks.collectAsStateWithLifecycle()
+    val allNotesList by viewModel.allNotesList.collectAsStateWithLifecycle()
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
 
@@ -150,6 +143,62 @@ fun MainScreen(
 
     var fullScreenImageUri: String? by remember { mutableStateOf(null) }
 
+    LaunchedEffect(launchRequest, allQuickNotes, allShiftTasks, allRoadmapTasks, allNotesList) {
+        if (launchRequest != null) {
+            val effectiveType = com.example.utils.NotificationLaunchRouter.refineTargetType(
+                request = launchRequest,
+                hasQuickNote = allQuickNotes.any { it.id == launchRequest.itemId },
+                hasShiftTask = allShiftTasks.any { it.id == launchRequest.itemId },
+                hasRoadmapTask = allRoadmapTasks.any { it.id == launchRequest.itemId }
+            )
+            when (effectiveType) {
+                com.example.utils.NotificationLaunchRouter.TYPE_SHIFT_MANAGER -> {
+                    currentTab = "shift_manager"
+                    onHandledLaunch()
+                }
+                com.example.utils.NotificationLaunchRouter.TYPE_SHIFT_TASK -> {
+                    currentTab = "shift_manager"
+                    val stationId = allShiftTasks.find { it.id == launchRequest.itemId }?.stationId ?: launchRequest.parentId
+                    if (!stationId.isNullOrBlank()) {
+                        viewModel.selectStation(stationId, context)
+                    }
+                    viewModel.setTargetShiftTaskLaunch(stationId, launchRequest.itemId)
+                    onHandledLaunch()
+                }
+                com.example.utils.NotificationLaunchRouter.TYPE_ROADMAP_TASK -> {
+                    currentTab = "roadmaps"
+                    val roadmapId = allRoadmapTasks.find { it.id == launchRequest.itemId }?.roadmapId ?: launchRequest.parentId
+                    if (!roadmapId.isNullOrBlank()) {
+                        viewModel.selectRoadmap(roadmapId)
+                    }
+                    viewModel.setTargetRoadmapTaskLaunch(roadmapId, launchRequest.itemId)
+                    onHandledLaunch()
+                }
+                com.example.utils.NotificationLaunchRouter.TYPE_QUICK_NOTE -> {
+                    currentTab = "quick_notes"
+                    viewModel.setTargetQuickNoteId(launchRequest.itemId)
+                    onHandledLaunch()
+                }
+                else -> {
+                    val targetNote = allNotesList.find { it.id == launchRequest.itemId }
+                    if (targetNote != null) {
+                        currentTab = "notes"
+                        val matchingCat = categories.find { it.name.equals(targetNote.categoryName, ignoreCase = true) }
+                        viewModel.selectCategory(matchingCat)
+                        if (targetNote.isLocked) {
+                            noteToUnlock = targetNote
+                            showUnlockDialog = true
+                        } else {
+                            noteToEdit = targetNote
+                            showEditNoteDialog = true
+                        }
+                        onHandledLaunch()
+                    }
+                }
+            }
+        }
+    }
+
     // --- Quyền tự động hóa ca làm & Không làm phiền (DND) ---
     var canDrawOverlays by remember { mutableStateOf(viewModel.canDrawOverlays(context)) }
     var isAdminActive by remember { mutableStateOf(viewModel.isDeviceAdminActive(context)) }
@@ -194,6 +243,7 @@ fun MainScreen(
                         if (imported.quickNotes.isNotEmpty()) add("${imported.quickNotes.size} ghi chú nhanh")
                         if (imported.shiftTasks.isNotEmpty()) add("${imported.shiftTasks.size} việc ca làm")
                         if (imported.roadmaps.isNotEmpty()) add("${imported.roadmaps.size} lộ trình AI (${imported.roadmapTasks.size} mốc)")
+                        if (!imported.shiftRotationConfigJson.isNullOrBlank()) add("cấu hình xoay ca")
                     }.joinToString(", ")
                     val msg = if (details.isNotEmpty()) "Nhập sao lưu ZIP thành công: $details!" else "Nhập sao lưu ZIP thành công!"
                     Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
@@ -270,6 +320,7 @@ fun MainScreen(
                             selected = currentTab == "roadmaps",
                             onClick = {
                                 currentTab = "roadmaps"
+                                viewModel.selectRoadmap(null)
                                 scope.launch { drawerState.close() }
                             },
                             modifier = Modifier
@@ -335,6 +386,31 @@ fun MainScreen(
                             modifier = Modifier
                                 .padding(vertical = 4.dp)
                                 .testTag("automation_permissions_drawer_nav")
+                        )
+                    }
+
+                    item {
+                        NavigationDrawerItem(
+                            icon = { Icon(Icons.Default.Bedtime, contentDescription = "Đi ngủ / Khóa máy", tint = Color(0xFF93C5FD)) },
+                            label = {
+                                Column {
+                                    Text("Đi ngủ / Khóa máy (Hôm nay)", fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "Hẹn tắt máy hôm nay hoặc thêm nút Bật tắt nhanh",
+                                        fontSize = 10.sp,
+                                        color = Color(0xFF94A3B8)
+                                    )
+                                }
+                            },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                val sleepIntent = Intent(context, com.example.SleepLockActivity::class.java)
+                                context.startActivity(sleepIntent)
+                            },
+                            modifier = Modifier
+                                .padding(vertical = 4.dp)
+                                .testTag("sleep_lock_drawer_nav")
                         )
                     }
 
@@ -617,7 +693,10 @@ fun MainScreen(
                     )
                     NavigationBarItem(
                         selected = currentTab == "roadmaps",
-                        onClick = { currentTab = "roadmaps" },
+                        onClick = {
+                            currentTab = "roadmaps"
+                            viewModel.selectRoadmap(null)
+                        },
                         icon = { Icon(Icons.Default.CalendarMonth, contentDescription = "Lộ trình AI") },
                         label = { Text("Lộ trình AI") },
                         colors = NavigationBarItemDefaults.colors(
@@ -1035,36 +1114,12 @@ fun MainScreen(
         }
     }
 
-    // 4. FULL SCREEN IMAGE VIEWER
-    if (fullScreenImageUri != null) {
-        Dialog(
-            onDismissRequest = { fullScreenImageUri = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-            ) {
-                AsyncImage(
-                    model = fullScreenImageUri,
-                    contentDescription = "Full Screen Display",
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable { fullScreenImageUri = null },
-                    contentScale = ContentScale.Fit
-                )
-                IconButton(
-                    onClick = { fullScreenImageUri = null },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(24.dp)
-                        .background(Color.DarkGray.copy(alpha = 0.5f), RoundedCornerShape(50))
-                ) {
-                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
-                }
-            }
-        }
+    // 4. FULL SCREEN IMAGE VIEWER (Hỗ trợ phóng to / thu nhỏ / kéo di chuyển)
+    fullScreenImageUri?.let { imgUri ->
+        ZoomableImageDialog(
+            imageUri = imgUri,
+            onDismiss = { fullScreenImageUri = null }
+        )
     }
 
     // 5. DIALOG YÊU CẦU CẤP QUYỀN KHÔNG LÀM PHIỀN (DND) & TỰ ĐỘNG HÓA KHI MỞ APP
@@ -1488,6 +1543,33 @@ fun AutomationPermissionsStartupDialog(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Kích hoạt quyền Quản trị viên (Khóa tức thì)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        val permContext = LocalContext.current
+                        OutlinedButton(
+                            onClick = {
+                                com.example.utils.SleepLockTimerManager.requestAddQuickSettingsTile(
+                                    permContext,
+                                    onUnsupported = {
+                                        Toast.makeText(
+                                            permContext,
+                                            "Kéo thanh thông báo xuống -> nhấn biểu tượng Bút để thêm nút 'Đi ngủ / Khóa'",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                )
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, Color(0xFF60A5FA).copy(alpha = 0.5f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF93C5FD)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("add_sleep_tile_button")
+                        ) {
+                            Icon(Icons.Default.Bedtime, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Thêm nút 'Đi ngủ / Khóa' vào Bật tắt nhanh", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -1915,6 +1997,15 @@ fun RichNoteEditDialog(
         }
     }
 
+    var previewImageUri by remember { mutableStateOf<String?>(null) }
+
+    previewImageUri?.let { imgUri ->
+        ZoomableImageDialog(
+            imageUri = imgUri,
+            onDismiss = { previewImageUri = null }
+        )
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -2189,6 +2280,7 @@ fun RichNoteEditDialog(
                                                     .size(80.dp)
                                                     .clip(RoundedCornerShape(8.dp))
                                                     .background(Color.LightGray)
+                                                    .clickable { previewImageUri = itemPath }
                                             )
                                             IconButton(
                                                 onClick = { attachedImages.remove(itemPath) },
@@ -2541,6 +2633,11 @@ fun QuickNotesView(
                         onCancelReminder = {
                             viewModel.updateQuickNoteReminder(context, note, null, false)
                             Toast.makeText(context, "Đã hủy thông báo nhắc nhở của ghi chú này", Toast.LENGTH_SHORT).show()
+                        },
+                        onToggleLoudAlarm = {
+                            viewModel.toggleQuickNoteLoudAlarm(context, note)
+                            val msg = if (!note.hasLoudAlarm) "🔊 Đã bật chuông báo thức to cho ghi chú này" else "🔕 Đã chuyển sang chuông êm"
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                         }
                     )
                 }
@@ -2577,7 +2674,7 @@ fun QuickNotesView(
                 showEditDialog = false
                 noteToEdit = null
             },
-            onSave = { text, pinned, hasNotif, reminderTimeMs ->
+            onSave = { text, pinned, hasNotif, reminderTimeMs, hasLoudAlarm ->
                 val currentEditId = noteToEdit?.id
                 viewModel.saveQuickNote(
                     context = context,
@@ -2585,13 +2682,15 @@ fun QuickNotesView(
                     text = text,
                     pinned = pinned,
                     hasNotification = hasNotif,
-                    reminderTime = reminderTimeMs
+                    reminderTime = reminderTimeMs,
+                    hasLoudAlarm = hasLoudAlarm
                 )
                 showEditDialog = false
                 noteToEdit = null
                 if (hasNotif && reminderTimeMs != null) {
                     val sdf = SimpleDateFormat("HH:mm - dd/MM", Locale.getDefault())
-                    Toast.makeText(context, "⏰ Đã lưu và hẹn thông báo lúc: ${sdf.format(Date(reminderTimeMs))}", Toast.LENGTH_SHORT).show()
+                    val toastPrefix = if (hasLoudAlarm) "🔊 Đã lưu & hẹn CHUÔNG TO lúc:" else "⏰ Đã lưu và hẹn thông báo lúc:"
+                    Toast.makeText(context, "$toastPrefix ${sdf.format(Date(reminderTimeMs))}", Toast.LENGTH_SHORT).show()
                 } else {
                     Toast.makeText(context, "Đã lưu ghi chú nhanh", Toast.LENGTH_SHORT).show()
                 }
@@ -2607,7 +2706,8 @@ fun QuickNoteItemRow(
     onDelete: () -> Unit,
     onClick: () -> Unit,
     onQuickReArmMinutes: (Int) -> Unit = {},
-    onCancelReminder: () -> Unit = {}
+    onCancelReminder: () -> Unit = {},
+    onToggleLoudAlarm: () -> Unit = {}
 ) {
     val isFuture = remember(note.reminderTime, note.isNotificationTriggered) {
         val rem = note.reminderTime ?: 0L
@@ -2653,6 +2753,27 @@ fun QuickNoteItemRow(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (note.hasNotification) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (note.hasLoudAlarm) Color(0xFF7F1D1D).copy(alpha = 0.55f) else MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(
+                                1.dp,
+                                if (note.hasLoudAlarm) Color(0xFFEF4444).copy(alpha = 0.6f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+                            ),
+                            modifier = Modifier
+                                .padding(end = 8.dp)
+                                .clickable { onToggleLoudAlarm() }
+                        ) {
+                            Text(
+                                text = if (note.hasLoudAlarm) "🔊 Chuông to" else "🔕 Chuông êm",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (note.hasLoudAlarm) Color(0xFFFCA5A5) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                     IconButton(onClick = onTogglePin, modifier = Modifier.size(24.dp)) {
                         Icon(
                             imageVector = if (note.pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
@@ -2858,7 +2979,7 @@ fun QuickNoteItemRow(
 fun QuickNoteEditDialog(
     note: QuickNote?,
     onDismiss: () -> Unit,
-    onSave: (text: String, pinned: Boolean, hasNotification: Boolean, reminderTimeMs: Long?) -> Unit
+    onSave: (text: String, pinned: Boolean, hasNotification: Boolean, reminderTimeMs: Long?, hasLoudAlarm: Boolean) -> Unit
 ) {
     val context = LocalContext.current
     var text by remember { mutableStateOf(note?.text ?: "") }
@@ -2866,6 +2987,7 @@ fun QuickNoteEditDialog(
 
     // Notification states
     var hasNotification by remember { mutableStateOf(note?.hasNotification ?: false) }
+    var hasLoudAlarm by remember { mutableStateOf(note?.hasLoudAlarm ?: false) }
     var notificationMode by remember { mutableStateOf(0) } // 0 = Cách bao nhiêu phút, 1 = Giờ cụ thể trong ngày
     var minutesOffsetStr by remember { mutableStateOf("2") } // Mặc định 2 phút
 
@@ -3285,13 +3407,73 @@ fun QuickNoteEditDialog(
                                 }
                             }
 
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            // TOGGLE CHUÔNG TO
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (hasLoudAlarm) Color(0xFF7F1D1D).copy(alpha = 0.45f) else Color(0xFF1F2937),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    if (hasLoudAlarm) Color(0xFFEF4444).copy(alpha = 0.7f) else Color(0xFF374151)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { hasLoudAlarm = !hasLoudAlarm }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (hasLoudAlarm) Icons.AutoMirrored.Filled.VolumeUp else Icons.Default.NotificationsNone,
+                                            contentDescription = null,
+                                            tint = if (hasLoudAlarm) Color(0xFFFCA5A5) else Color(0xFF9CA3AF),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Column {
+                                            Text(
+                                                text = if (hasLoudAlarm) "🔊 Bật chuông báo thức to" else "🔕 Thông báo tiêu chuẩn",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (hasLoudAlarm) Color(0xFFFCA5A5) else Color(0xFFF3F4F6)
+                                            )
+                                            Text(
+                                                text = if (hasLoudAlarm) "Kêu chuông lớn + rung (vuốt xóa thông báo hoặc bấm Tắt chuông để dừng)" else "Chỉ phát thông báo nhẹ như mặc định",
+                                                fontSize = 10.sp,
+                                                color = Color(0xFF9CA3AF)
+                                            )
+                                        }
+                                    }
+                                    Switch(
+                                        checked = hasLoudAlarm,
+                                        onCheckedChange = { hasLoudAlarm = it },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color(0xFFEF4444),
+                                            checkedTrackColor = Color(0xFF7F1D1D)
+                                        )
+                                    )
+                                }
+                            }
+
                             // LIVE PREVIEW BANNER
                             if (calculatedReminderTimeMs != null) {
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = Color(0xFF064E3B).copy(alpha = 0.5f),
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.6f)),
+                                    color = if (hasLoudAlarm) Color(0xFF450A0A) else Color(0xFF064E3B).copy(alpha = 0.5f),
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        1.dp,
+                                        if (hasLoudAlarm) Color(0xFFEF4444).copy(alpha = 0.7f) else Color(0xFF10B981).copy(alpha = 0.6f)
+                                    ),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     val sdfPreview = SimpleDateFormat("HH:mm - dd/MM/yyyy", Locale.getDefault())
@@ -3304,16 +3486,20 @@ fun QuickNoteEditDialog(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Icon(
-                                            Icons.Default.Alarm,
+                                            if (hasLoudAlarm) Icons.AutoMirrored.Filled.VolumeUp else Icons.Default.Alarm,
                                             contentDescription = null,
-                                            tint = Color(0xFF34D399),
+                                            tint = if (hasLoudAlarm) Color(0xFFFCA5A5) else Color(0xFF34D399),
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = "Sẽ báo lúc: $timePreviewStr ($relativeStr)",
+                                            text = if (hasLoudAlarm) {
+                                                "🔊 Chuông to sẽ báo lúc: $timePreviewStr ($relativeStr)"
+                                            } else {
+                                                "Sẽ báo lúc: $timePreviewStr ($relativeStr)"
+                                            },
                                             fontSize = 11.sp,
-                                            color = Color(0xFF6EE7B7),
+                                            color = if (hasLoudAlarm) Color(0xFFFECACA) else Color(0xFF6EE7B7),
                                             fontWeight = FontWeight.SemiBold
                                         )
                                     }
@@ -3338,7 +3524,7 @@ fun QuickNoteEditDialog(
                         onClick = {
                             val trimmed = text.trim()
                             if (trimmed.isNotEmpty()) {
-                                onSave(trimmed, pinned, hasNotification, if (hasNotification) calculatedReminderTimeMs else null)
+                                onSave(trimmed, pinned, hasNotification, if (hasNotification) calculatedReminderTimeMs else null, hasNotification && hasLoudAlarm)
                             }
                         },
                         colors = ButtonDefaults.buttonColors(

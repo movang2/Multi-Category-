@@ -13,6 +13,7 @@ class NoteRepository(
     val allNotes: Flow<List<Note>> = noteDao.getAllNotes()
     val allQuickNotes: Flow<List<QuickNote>> = quickNoteDao.getAllQuickNotesFlow()
     val allRoadmaps: Flow<List<Roadmap>> = roadmapDao.getAllRoadmaps()
+    val allRoadmapTasks: Flow<List<RoadmapTask>> = roadmapDao.getAllTasksFlow()
 
     // --- ROADMAP & LONG-TERM SCHEDULE MANAGEMENT ---
     fun getTasksForRoadmap(roadmapId: String): Flow<List<RoadmapTask>> {
@@ -127,6 +128,10 @@ class NoteRepository(
         shiftDao.deleteTasksForStation(station.id)
         shiftDao.deleteHandoversForStation(station.id)
         shiftDao.deleteStation(station)
+    }
+
+    suspend fun mergeShiftStations(fromStation: ShiftStation, toStation: ShiftStation) {
+        shiftDao.mergeStationsTransaction(fromStation, toStation)
     }
 
     suspend fun removeDefaultSampleStations() {

@@ -67,40 +67,7 @@ class BootReceiver : BroadcastReceiver() {
                     // Reschedule future quick note reminders
                     val quickNotes = db.quickNoteDao().getFutureQuickNoteReminders(System.currentTimeMillis())
                     for (qn in quickNotes) {
-                        val triggerTimeMs = qn.reminderTime ?: continue
-                        val alarmIntent = Intent(context, ReminderReceiver::class.java).apply {
-                            putExtra("NOTE_ID", qn.id)
-                            putExtra("NOTE_TEXT", qn.text)
-                            putExtra("CATEGORY_NAME", "Ghi chú nhanh")
-                            putExtra("IS_QUICK_NOTE", true)
-                        }
-                        val pendingIntent = PendingIntent.getBroadcast(
-                            context,
-                            qn.id.hashCode() + 5001,
-                            alarmIntent,
-                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                        )
-                        try {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                alarmManager.setExactAndAllowWhileIdle(
-                                    AlarmManager.RTC_WAKEUP,
-                                    triggerTimeMs,
-                                    pendingIntent
-                                )
-                            } else {
-                                alarmManager.setExact(
-                                    AlarmManager.RTC_WAKEUP,
-                                    triggerTimeMs,
-                                    pendingIntent
-                                )
-                            }
-                        } catch (e: SecurityException) {
-                            alarmManager.set(
-                                AlarmManager.RTC_WAKEUP,
-                                triggerTimeMs,
-                                pendingIntent
-                            )
-                        }
+                        com.example.utils.QuickNoteAlarmHelper.scheduleAlarm(context.applicationContext, qn)
                     }
 
                     // Reschedule shift tasks only if shift is currently active
@@ -124,6 +91,10 @@ class BootReceiver : BroadcastReceiver() {
                     if (rotationConfig.isEnabled) {
                         com.example.utils.ShiftRotationManager.applyRotationForToday(context)
                     }
+                    // Refresh home screen widget after boot / time change
+                    com.example.utils.QuickNoteAlarmHelper.updateWidget(context.applicationContext)
+                    // Reschedule standalone today-only sleep lock timer if still pending
+                    com.example.utils.SleepLockTimerManager.rescheduleOnBootIfNeeded(context.applicationContext)
                 } catch (e: Exception) {
                     e.printStackTrace()
                 } finally {

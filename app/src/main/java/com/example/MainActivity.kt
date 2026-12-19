@@ -33,17 +33,12 @@ import androidx.compose.runtime.setValue
 
 class MainActivity : ComponentActivity() {
 
-    private var pendingLaunchNoteId by mutableStateOf<String?>(null)
-    private var pendingIsQuickNote by mutableStateOf(false)
+    private var pendingLaunchRequest by mutableStateOf<com.example.utils.NotificationLaunchRequest?>(null)
 
     private fun extractLaunchIntent(intent: Intent?) {
-        if (intent != null) {
-            val noteId = intent.getStringExtra("LAUNCH_NOTE_ID") ?: intent.getStringExtra("QUICK_NOTE_ID")
-            val isQuick = intent.getBooleanExtra("IS_QUICK_NOTE", false)
-            if (noteId != null) {
-                pendingLaunchNoteId = noteId
-                pendingIsQuickNote = isQuick
-            }
+        val resolved = com.example.utils.NotificationLaunchRouter.resolveFromIntent(intent)
+        if (resolved != null) {
+            pendingLaunchRequest = resolved
         }
     }
 
@@ -137,11 +132,9 @@ class MainActivity : ComponentActivity() {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
                     MainScreen(
                         modifier = Modifier.padding(innerPadding),
-                        launchNoteId = pendingLaunchNoteId,
-                        isQuickNoteLaunch = pendingIsQuickNote,
+                        launchRequest = pendingLaunchRequest,
                         onHandledLaunch = {
-                            pendingLaunchNoteId = null
-                            pendingIsQuickNote = false
+                            pendingLaunchRequest = null
                         },
                         onExportZip = { zipFile ->
                             try {

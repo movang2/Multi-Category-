@@ -12,5 +12,6 @@ data class QuickNote(
     val updatedAt: Long = System.currentTimeMillis(),
     val hasNotification: Boolean = false,
     val reminderTime: Long? = null,
-    val isNotificationTriggered: Boolean = false
+    val isNotificationTriggered: Boolean = false,
+    val hasLoudAlarm: Boolean = false
 )

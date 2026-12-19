@@ -1,0 +1,1195 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bản mẫu giao diện - Ca làm thu gọn</title>
+  <!--
+    BẢN MẪU HTML MÔ PHỎNG HIỆN TRẠNG GIAO DIỆN "CA LÀM ĐÃ ẨN" (ANDROID JETPACK COMPOSE)
+    Mục đích: Gửi cho AI khác thiết kế lại (UI/UX redesign), sau đó gửi lại để áp dụng vào app.
+
+    BẢNG MÀU HIỆN TẠI (Dark Mode trong ShiftManagementView.kt):
+    - DarkBg:           #17181B
+    - DarkCard:         #232529
+    - DarkSubCard:      #2B2E33
+    - DarkBorder:       #3A3E45
+    - ShiftBlue:        #075D8C
+    - ShiftLightBlue:   #38BDF8
+    - StartShiftBtnBg:  #E0F2FE
+    - StartShiftBtnText:#075D8C
+    - TextPrimary:      #F3F4F6
+    - TextSecondary:    #AEB4BD
+    - LoudAlarmText:    #FCA5A5
+    - TopBarBlue:       #075D8C
+
+    CÁC THÀNH PHẦN / MÀN HÌNH ĐƯỢC MÔ PHỎNG:
+    1. Entry Button ("Ca làm đã ẩn") nằm ngay dưới nút "Thêm ca làm việc mới" ở tab Ca làm.
+    2. HiddenShiftsListView: Danh sách các ca đã ẩn (có nút Hiện ra, Hiện & Bắt đầu ca, Sửa, chạm vào mở chi tiết).
+    3. HiddenShiftDetailView: Xem chi tiết công việc bên trong 1 ca đang ẩn + banner kéo ca ra.
+    4. EmptyStateView: Kho ca làm đã ẩn đang trống.
+    5. Thanh Bottom Navigation bar của app (Ghi chú, Ghi chú nhanh, Ca làm, Lộ trình AI).
+
+    LƯU Ý CHO AI THIẾT KẾ LẠI:
+    - Giữ nguyên đủ các thao tác: Quay lại, Thêm ca mới vào kho ẩn, Chạm mở chi tiết ca, Sửa ca, Hiện ra, Hiện & Bắt đầu ca.
+    - Ưu tiên gọn gàng, dễ thao tác 1 tay trên điện thoại, vùng chạm tối thiểu 44-48px cho nút bấm.
+  -->
+  <style>
+    :root {
+      --dark-bg: #17181B;
+      --dark-card: #232529;
+      --dark-subcard: #2B2E33;
+      --dark-border: #3A3E45;
+      --shift-blue: #075D8C;
+      --shift-light-blue: #38BDF8;
+      --start-btn-bg: #E0F2FE;
+      --start-btn-text: #075D8C;
+      --text-primary: #F3F4F6;
+      --text-secondary: #AEB4BD;
+      --danger-soft: #FCA5A5;
+      --amber: #F59E0B;
+      --amber-soft: #FDE68A;
+      --slate-bg: #1E293B;
+      --slate-badge: #334155;
+      --slate-border: #64748B;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background: #0D0F12;
+      color: var(--text-primary);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 16px 12px 28px;
+      gap: 14px;
+    }
+
+    /* Thanh điều khiển xem trước (Nằm NGOÀI điện thoại) */
+    .preview-controls {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      align-items: center;
+      gap: 8px;
+      max-width: 440px;
+      background: #1B1E24;
+      border: 1px solid #2F343D;
+      border-radius: 14px;
+      padding: 8px 10px;
+    }
+
+    .preview-label {
+      width: 100%;
+      text-align: center;
+      font-size: 11px;
+      color: var(--text-secondary);
+      margin-bottom: 2px;
+      letter-spacing: 0.2px;
+    }
+
+    .preview-btn {
+      background: #262A33;
+      color: #CBD5E1;
+      border: 1px solid #3A3F4B;
+      border-radius: 9px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .preview-btn:hover {
+      border-color: var(--shift-light-blue);
+      color: #fff;
+    }
+
+    .preview-btn.active {
+      background: var(--shift-blue);
+      border-color: var(--shift-light-blue);
+      color: #fff;
+    }
+
+    /* Khung điện thoại Android 390x844 */
+    .phone-frame {
+      width: 100%;
+      max-width: 390px;
+      height: 812px;
+      background: var(--dark-bg);
+      border-radius: 32px;
+      border: 6px solid #2A2E35;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+    }
+
+    /* Thanh trạng thái giả lập */
+    .status-bar {
+      height: 28px;
+      background: var(--shift-blue);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 0 18px;
+      font-size: 11px;
+      font-weight: 600;
+      color: rgba(255, 255, 255, 0.92);
+      flex-shrink: 0;
+    }
+
+    /* App Top Bar */
+    .app-topbar {
+      height: 52px;
+      background: var(--shift-blue);
+      display: flex;
+      align-items: center;
+      padding: 0 8px;
+      flex-shrink: 0;
+      position: relative;
+    }
+
+    .app-topbar .title {
+      flex: 1;
+      text-align: center;
+      font-size: 18px;
+      font-weight: 700;
+      color: #fff;
+      margin-right: 40px;
+    }
+
+    .icon-btn {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      border: none;
+      background: transparent;
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 0.15s;
+    }
+
+    .icon-btn:hover {
+      background: rgba(255, 255, 255, 0.1);
+    }
+
+    /* Vùng nội dung chính */
+    .screen-container {
+      flex: 1;
+      overflow-y: auto;
+      display: none;
+      flex-direction: column;
+      background: var(--dark-bg);
+    }
+
+    .screen-container.active {
+      display: flex;
+    }
+
+    .screen-container::-webkit-scrollbar {
+      width: 4px;
+    }
+
+    .screen-container::-webkit-scrollbar-thumb {
+      background: #3A3E45;
+      border-radius: 4px;
+    }
+
+    /* Header bên trong HiddenShiftsListView */
+    .sub-header {
+      background: var(--dark-card);
+      border-bottom: 1px solid var(--dark-border);
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .sub-header-info {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .sub-header-title {
+      font-size: 17px;
+      font-weight: 700;
+      color: var(--text-primary);
+      line-height: 1.25;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .sub-header-subtitle {
+      font-size: 11px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 2px;
+    }
+
+    .btn-header-add {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 34px;
+      padding: 0 10px;
+      background: transparent;
+      border: 1px solid var(--dark-border);
+      border-radius: 10px;
+      color: var(--text-primary);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .btn-header-add:hover {
+      background: var(--dark-subcard);
+    }
+
+    /* Danh sách nội dung */
+    .list-content {
+      padding: 12px 14px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    /* === MÀN 1: Danh sách Ca làm chính (chỉ tập trung phần nút mở kho ẩn) === */
+    .master-toolbar {
+      display: flex;
+      gap: 8px;
+      padding: 12px 14px 4px;
+    }
+
+    .tool-chip {
+      flex: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 36px;
+      border-radius: 12px;
+      background: var(--dark-card);
+      border: 1px solid var(--dark-border);
+      color: var(--text-primary);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .active-station-card {
+      background: var(--dark-card);
+      border: 1px solid rgba(7, 93, 140, 0.7);
+      border-radius: 16px;
+      padding: 14px;
+    }
+
+    .active-station-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .station-name {
+      font-size: 17px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .btn-start-pill {
+      background: var(--start-btn-bg);
+      color: var(--start-btn-text);
+      border: none;
+      border-radius: 12px;
+      padding: 8px 12px;
+      font-size: 11px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+
+    .btn-add-station-dashed {
+      width: 100%;
+      height: 44px;
+      border-radius: 14px;
+      background: transparent;
+      border: 1px solid var(--dark-border);
+      color: var(--text-primary);
+      font-size: 13px;
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      cursor: pointer;
+      margin-top: 2px;
+    }
+
+    /* Nút mở Kho ca làm đã ẩn */
+    .hidden-entry-btn {
+      width: 100%;
+      min-height: 58px;
+      background: var(--dark-card);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      border-radius: 14px;
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      cursor: pointer;
+      text-align: left;
+      transition: background 0.15s;
+    }
+
+    .hidden-entry-btn:hover {
+      background: #282B31;
+    }
+
+    .hidden-entry-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .hidden-entry-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .hidden-entry-sub {
+      font-size: 11px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 2px;
+    }
+
+    .hidden-count-badge {
+      background: rgba(7, 93, 140, 0.35);
+      border: 1px solid rgba(56, 189, 248, 0.5);
+      color: var(--shift-light-blue);
+      font-size: 11px;
+      font-weight: 700;
+      border-radius: 8px;
+      padding: 2px 8px;
+    }
+
+    /* Thu gọn thống nhất cho ca chính và ca đã ẩn */
+    .shift-collapsed-head {
+      width: 100%; min-height: 48px; display: flex; align-items: center;
+      justify-content: space-between; gap: 12px; text-align: left;
+      background: transparent; border: 0; color: var(--text-primary); cursor: pointer;
+    }
+    .shift-chevron { color: var(--shift-light-blue); font-size: 24px; line-height: 1; transition: transform .18s; }
+    .expanded .shift-chevron, [aria-expanded="true"] .shift-chevron { transform: rotate(180deg); }
+    .shift-expanded-content { border-top: 1px solid var(--dark-border); margin-top: 8px; padding-top: 10px; }
+    .expanded-meta { color: var(--text-secondary); font-size: 12px; display:flex; flex-wrap:wrap; gap:7px; align-items:center; }
+    .running-label { color: #86EFAC; font-weight: 600; }
+    .hidden-station-card { padding: 10px 14px; }
+    .hidden-station-card .shift-collapsed-head { min-height: 48px; }
+    .hidden-station-card .card-title { font-size: 16px; }
+    .hidden-station-card .shift-expanded-content { cursor: default; }
+    .hidden-station-card .card-actions button { min-height: 42px; }
+
+    /* === MÀN 2: Card từng ca làm trong Kho ẩn === */
+    .hidden-station-card {
+      background: var(--dark-card);
+      border: 1px solid var(--dark-border);
+      border-radius: 16px;
+      padding: 14px;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    .hidden-station-card:hover {
+      border-color: rgba(56, 189, 248, 0.45);
+      background: #272A30;
+    }
+
+    .card-row-between {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .card-title {
+      font-size: 17px;
+      font-weight: 700;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      flex: 1;
+    }
+
+    .status-badge-hidden {
+      background: var(--dark-subcard);
+      border: 1px solid var(--dark-border);
+      color: var(--text-secondary);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 8px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .meta-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 6px;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .meta-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-weight: 500;
+    }
+
+    .loud-text {
+      font-size: 11px;
+      color: var(--danger-soft);
+    }
+
+    .btn-edit-mini {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      background: var(--dark-subcard);
+      border: 1px solid var(--dark-border);
+      color: var(--shift-light-blue);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 8px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+
+    .card-desc {
+      font-size: 12px;
+      color: rgba(174, 180, 189, 0.85);
+      margin-top: 6px;
+      line-height: 1.4;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .card-hint {
+      font-size: 11px;
+      color: var(--shift-light-blue);
+      font-weight: 500;
+      margin-top: 7px;
+    }
+
+    .card-divider {
+      height: 1px;
+      background: rgba(58, 62, 69, 0.55);
+      margin: 10px 0;
+    }
+
+    .card-actions {
+      display: flex;
+      gap: 8px;
+    }
+
+    .btn-unhide {
+      flex: 1;
+      height: 38px;
+      border-radius: 10px;
+      background: transparent;
+      border: 1px solid rgba(56, 189, 248, 0.5);
+      color: var(--shift-light-blue);
+      font-size: 12px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      cursor: pointer;
+    }
+
+    .btn-unhide:hover {
+      background: rgba(56, 189, 248, 0.1);
+    }
+
+    .btn-unhide-start {
+      flex: 1.25;
+      height: 38px;
+      border-radius: 10px;
+      background: var(--start-btn-bg);
+      border: none;
+      color: var(--start-btn-text);
+      font-size: 12px;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      cursor: pointer;
+    }
+
+    .btn-unhide-start:hover {
+      filter: brightness(0.95);
+    }
+
+    /* === MÀN 3: Chi tiết công việc ca đang ẩn === */
+    .detail-topbar {
+      background: var(--dark-card);
+      border-bottom: 1px solid var(--dark-border);
+      padding: 10px 12px;
+    }
+
+    .hidden-pill-top {
+      background: var(--slate-badge);
+      border: 1px solid var(--slate-border);
+      color: #E2E8F0;
+      font-size: 11px;
+      font-weight: 700;
+      border-radius: 8px;
+      padding: 4px 8px;
+      white-space: nowrap;
+    }
+
+    .hidden-banner {
+      margin-top: 8px;
+      background: var(--slate-bg);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      border-radius: 12px;
+      padding: 10px 12px;
+    }
+
+    .hidden-banner-text {
+      font-size: 12px;
+      font-weight: 600;
+      color: #CBD5E1;
+      margin-bottom: 8px;
+    }
+
+    .detail-quick-actions {
+      display: flex;
+      gap: 6px;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(58, 62, 69, 0.4);
+      overflow-x: auto;
+    }
+
+    .pill-action {
+      height: 28px;
+      padding: 0 9px;
+      border-radius: 16px;
+      border: 1px solid var(--dark-border);
+      background: transparent;
+      color: var(--text-primary);
+      font-size: 11px;
+      font-weight: 500;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .task-card {
+      background: var(--dark-card);
+      border: 1px solid var(--dark-border);
+      border-radius: 16px;
+      padding: 14px;
+    }
+
+    .task-card.high-priority {
+      border-color: rgba(239, 68, 68, 0.5);
+    }
+
+    .task-header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .time-badge {
+      background: var(--shift-blue);
+      color: #fff;
+      font-size: 13px;
+      font-weight: 700;
+      padding: 5px 9px;
+      border-radius: 8px;
+      flex-shrink: 0;
+    }
+
+    .task-title {
+      flex: 1;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text-primary);
+      line-height: 1.3;
+    }
+
+    .task-desc {
+      margin-top: 8px;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      line-height: 1.45;
+    }
+
+    .task-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 9px;
+    }
+
+    .mini-tag {
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 3px 7px;
+      border-radius: 6px;
+      background: var(--dark-subcard);
+      color: var(--text-secondary);
+      border: 1px solid var(--dark-border);
+    }
+
+    .mini-tag.loud {
+      background: rgba(127, 29, 29, 0.55);
+      border-color: rgba(239, 68, 68, 0.55);
+      color: var(--danger-soft);
+    }
+
+    .mini-tag.auto {
+      background: rgba(7, 93, 140, 0.35);
+      border-color: rgba(56, 189, 248, 0.45);
+      color: var(--shift-light-blue);
+    }
+
+    .fab {
+      position: absolute;
+      right: 16px;
+      bottom: 84px;
+      width: 54px;
+      height: 54px;
+      border-radius: 16px;
+      background: var(--shift-blue);
+      color: #fff;
+      border: none;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      font-size: 22px;
+      font-weight: 700;
+    }
+
+    /* === MÀN 4: Empty state === */
+    .empty-state {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      text-align: center;
+    }
+
+    .empty-icon-box {
+      width: 64px;
+      height: 64px;
+      border-radius: 20px;
+      background: var(--dark-subcard);
+      border: 1px solid var(--dark-border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 14px;
+      color: var(--text-secondary);
+    }
+
+    .empty-title {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .empty-desc {
+      font-size: 13px;
+      color: var(--text-secondary);
+      margin-top: 6px;
+      line-height: 1.45;
+      max-width: 280px;
+    }
+
+    .btn-primary-blue {
+      margin-top: 18px;
+      background: var(--shift-blue);
+      color: #fff;
+      border: none;
+      border-radius: 12px;
+      padding: 11px 16px;
+      font-size: 13px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+
+    /* Bottom Navigation Bar của app */
+    .bottom-nav {
+      height: 68px;
+      background: #17181B;
+      border-top: 1px solid #262930;
+      display: flex;
+      align-items: center;
+      justify-content: space-around;
+      padding: 4px 6px 8px;
+      flex-shrink: 0;
+    }
+
+    .nav-item {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      font-size: 11px;
+      color: var(--text-secondary);
+      flex: 1;
+    }
+
+    .nav-item .nav-pill {
+      width: 56px;
+      height: 30px;
+      border-radius: 15px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .nav-item.active {
+      color: #fff;
+      font-weight: 600;
+    }
+
+    .nav-item.active .nav-pill {
+      background: var(--shift-blue);
+    }
+
+    /* Toast giả lập */
+    .toast {
+      position: absolute;
+      left: 50%;
+      bottom: 84px;
+      transform: translateX(-50%) translateY(20px);
+      background: #32363E;
+      color: #fff;
+      border: 1px solid #4A505C;
+      font-size: 12px;
+      padding: 9px 14px;
+      border-radius: 20px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s, transform 0.2s;
+      max-width: 90%;
+      text-align: center;
+      z-index: 20;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+  </style>
+</head>
+<body>
+
+  <!-- THANH CHUYỂN TRẠNG THÁI (Chỉ để xem mẫu, không thuộc giao diện app) -->
+  <div class="preview-controls">
+    <div class="preview-label">Chuyển nhanh trạng thái màn hình để xem &amp; nhờ AI thiết kế lại:</div>
+    <button class="preview-btn" data-go="master">1. Nút mở</button>
+    <button class="preview-btn active" data-go="list">2. Danh sách ẩn</button>
+    <button class="preview-btn" data-go="detail">3. Chi tiết ca</button>
+    <button class="preview-btn" data-go="empty">4. Kho trống</button>
+  </div>
+
+  <!-- KHUNG ĐIỆN THOẠI ANDROID -->
+  <div class="phone-frame">
+    <div class="status-bar">
+      <span>09:30</span>
+      <span>5G • 🔋 88%</span>
+    </div>
+
+    <div class="app-topbar">
+      <button class="icon-btn" onclick="goScreen('master')" title="Quay lại">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>
+      </button>
+      <div class="title">Quản lý ca làm</div>
+    </div>
+
+    <!-- MÀN 1: TAB CA LÀM CHÍNH - MỌI CA MẶC ĐỊNH THU GỌN -->
+    <div id="screen-master" class="screen-container active">
+      <div class="master-toolbar">
+        <div class="tool-chip">🔄 Chu kỳ xoay ca</div>
+        <div class="tool-chip">✨ Lập lịch AI</div>
+        <div class="tool-chip">🔔 Thử chuông</div>
+      </div>
+
+      <div class="list-content">
+        <div class="active-station-card" id="main-shift-card">
+          <button class="shift-collapsed-head" onclick="toggleMainShift()" aria-expanded="false" id="main-shift-toggle">
+            <span class="station-name">🔥 Ca sáng</span>
+            <span class="shift-chevron" id="main-shift-chevron">⌄</span>
+          </button>
+          <div class="shift-expanded-content" id="main-shift-details" hidden>
+            <div class="expanded-meta">06:00 → 18:00 <span>•</span> 6 công việc <span>•</span> <b class="running-label">Đang hoạt động</b></div>
+            <div class="card-desc">Ca làm chính đang được sử dụng. Chạm vào xem các công việc và thiết lập của ca.</div>
+            <div class="card-actions" style="margin-top:12px;">
+              <button class="btn-unhide" onclick="showToast('Mở chỉnh sửa Ca sáng')">✎ Chỉnh sửa</button>
+              <button class="btn-unhide-start" onclick="openMainDetail()">Xem công việc →</button>
+            </div>
+          </div>
+        </div>
+
+        <button class="btn-add-station-dashed" onclick="showToast('Mở hộp thoại Thêm ca làm việc mới')">
+          <span>＋</span> Thêm ca làm việc mới
+        </button>
+
+        <!-- NÚT MỞ KHO CA LÀM ĐÃ ẨN -->
+        <button class="hidden-entry-btn" onclick="goScreen('list')">
+          <div class="hidden-entry-left">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#38BDF8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/>
+              <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/>
+              <line x1="1" y1="1" x2="23" y2="23"/>
+            </svg>
+            <div style="min-width:0;">
+              <div class="hidden-entry-title">Ca làm đã ẩn (<span id="entry-count">3</span>)</div>
+              <div class="hidden-entry-sub">Xem chi tiết &amp; kéo ca ra sử dụng khi cần</div>
+            </div>
+          </div>
+          <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+            <span class="hidden-count-badge" id="entry-badge">3</span>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#AEB4BD" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>
+          </div>
+        </button>
+      </div>
+    </div>
+
+    <!-- MÀN 2: DANH SÁCH CA LÀM ĐÃ ẨN (HiddenShiftsListView) -->
+    <div id="screen-list" class="screen-container">
+      <div class="sub-header">
+        <button class="icon-btn" style="color:var(--text-primary);" onclick="goScreen('master')" title="Quay lại danh sách ca">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>
+        </button>
+        <div class="sub-header-info">
+          <div class="sub-header-title">Ca làm đã ẩn (<span id="list-count">3</span>)</div>
+          <div class="sub-header-subtitle">Chạm vào tên ca để xem chi tiết việc hoặc kéo ra sử dụng</div>
+        </div>
+        <button class="btn-header-add" onclick="showToast('Mở hộp thoại tạo ca mới lưu vào kho ẩn')">
+          <span style="color:var(--shift-light-blue); font-size:14px;">＋</span> Thêm
+        </button>
+      </div>
+
+      <div class="list-content" id="hidden-cards-container"></div>
+    </div>
+
+    <!-- MÀN 3: CHI TIẾT CÔNG VIỆC CỦA 1 CA ĐANG ẨN -->
+    <div id="screen-detail" class="screen-container">
+      <div class="detail-topbar">
+        <div style="display:flex; align-items:center; gap:6px;">
+          <button class="icon-btn" style="width:36px; height:36px; color:var(--text-primary);" onclick="goScreen('list')">
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>
+          </button>
+          <div style="flex:1; min-width:0;">
+            <div class="sub-header-title" id="detail-station-name">🌙 Ca đêm nhà máy</div>
+            <div class="sub-header-subtitle" id="detail-task-count">4 công việc trong ngày</div>
+          </div>
+          <button class="btn-edit-mini" onclick="showToast('Mở chỉnh sửa tên/biểu tượng ca')">✎ Sửa ca</button>
+          <span class="hidden-pill-top">📦 Đang ẩn</span>
+        </div>
+
+        <div class="hidden-banner">
+          <div class="hidden-banner-text">📦 Ca làm này đang được cất trong Kho đã ẩn (chuông đang tắt)</div>
+          <div class="card-actions">
+            <button class="btn-unhide" style="height:40px;" onclick="showToast('Đã hiện ca ra danh sách chính!')">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+              Hiện ra
+            </button>
+            <button class="btn-unhide-start" style="height:40px;" onclick="showToast('Đã hiện & BẮT ĐẦU CA ngay!')">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+              Hiện &amp; Bắt đầu ca
+            </button>
+          </div>
+        </div>
+
+        <div class="detail-quick-actions">
+          <span class="pill-action">⚡ Giờ hiện tại</span>
+          <span class="pill-action">◷ Dời mốc giờ</span>
+          <span class="pill-action" style="color:var(--shift-light-blue);">⇄ Gom ca</span>
+          <span class="pill-action" style="color:var(--shift-light-blue); border-color:transparent;">✨ Lập lịch AI</span>
+        </div>
+      </div>
+
+      <div class="list-content" id="detail-tasks-container" style="padding-bottom: 90px;"></div>
+      <button class="fab" onclick="showToast('Thêm công việc mới vào ca ẩn này')" title="Thêm việc">＋</button>
+    </div>
+
+    <!-- MÀN 4: TRẠNG THÁI KHO TRỐNG -->
+    <div id="screen-empty" class="screen-container">
+      <div class="sub-header">
+        <button class="icon-btn" style="color:var(--text-primary);" onclick="goScreen('master')">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>
+        </button>
+        <div class="sub-header-info">
+          <div class="sub-header-title">Ca làm đã ẩn (0)</div>
+          <div class="sub-header-subtitle">Chạm vào tên ca để xem chi tiết việc hoặc kéo ra sử dụng</div>
+        </div>
+        <button class="btn-header-add" onclick="showToast('Mở hộp thoại tạo ca mới lưu vào kho ẩn')">
+          <span style="color:var(--shift-light-blue); font-size:14px;">＋</span> Thêm
+        </button>
+      </div>
+
+      <div class="empty-state">
+        <div class="empty-icon-box">
+          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/>
+            <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/>
+            <line x1="1" y1="1" x2="23" y2="23"/>
+          </svg>
+        </div>
+        <div class="empty-title">Kho ca làm đã ẩn đang trống</div>
+        <div class="empty-desc">
+          Bạn có thể nhấn 'Ẩn ca' trên một ca làm hoặc chọn 'Lưu vào kho ẩn' khi tạo ca mới / lập lịch AI.
+        </div>
+        <button class="btn-primary-blue" onclick="showToast('Mở hộp thoại tạo ca mới vào kho ẩn')">
+          <span>＋</span> Tạo ca mới vào kho ẩn
+        </button>
+      </div>
+    </div>
+
+    <!-- TOAST -->
+    <div id="toast" class="toast"></div>
+
+    <!-- BOTTOM NAVIGATION BAR CỦA APP -->
+    <div class="bottom-nav">
+      <div class="nav-item">
+        <div class="nav-pill">☰</div>
+        <span>Ghi chú</span>
+      </div>
+      <div class="nav-item">
+        <div class="nav-pill">⚡</div>
+        <span>Ghi chú nhanh</span>
+      </div>
+      <div class="nav-item active">
+        <div class="nav-pill">👷</div>
+        <span>Ca làm</span>
+      </div>
+      <div class="nav-item">
+        <div class="nav-pill">📅</div>
+        <span>Lộ trình AI</span>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // Dữ liệu mẫu mô phỏng các ca làm đã ẩn
+    const hiddenStations = [
+      {
+        id: "night",
+        icon: "🌙",
+        name: "Ca đêm nhà máy",
+        timeSpan: "22:00 → 06:00",
+        description: "Lịch kiểm tra máy móc và báo cáo sản lượng cho tuần đổi ca đêm.",
+        tasks: [
+          { time: "22:00", title: "Nhận bàn giao & kiểm tra an toàn", desc: "Kiểm tra nhiệt độ lò, áp suất hơi và sổ bàn giao từ ca chiều.", loud: false, priority: "Bình thường", auto: "" },
+          { time: "01:30", title: "Kiểm tra que hàn & thông số máy", desc: "Đo lại dòng điện hàn và ghi chỉ số vào biểu mẫu.", loud: true, priority: "Cao", auto: "" },
+          { time: "04:00", title: "Mở ứng dụng chấm công / ghi chép", desc: "Tự động mở ứng dụng ghi lại sản lượng giữa ca.", loud: false, priority: "Bình thường", auto: "Mở app: Notes" },
+          { time: "06:00", title: "Vệ sinh khu vực & bàn giao ca sáng", desc: "Tắt thiết bị phụ và chụp ảnh hiện trường trước khi tan ca.", loud: true, priority: "Cao", auto: "" }
+        ]
+      },
+      {
+        id: "cook",
+        icon: "🍲",
+        name: "Lịch kho cá cuối tuần",
+        timeSpan: "10:00 → 12:15",
+        description: "Chuông to chống quên lửa khi kho cá tại nhà.",
+        tasks: [
+          { time: "10:00", title: "Sơ chế cá & ướp gia vị", desc: "Làm sạch cá, ướp nước màu, hành tỏi, tiêu và nước mắm 30 phút.", loud: false, priority: "Bình thường", auto: "" },
+          { time: "10:30", title: "Đun sôi bùng rồi hạ nhỏ lửa", desc: "Đổ nước xâm xấp mặt cá, đun sôi rồi vặn lửa liu riu.", loud: true, priority: "Cao", auto: "" },
+          { time: "11:45", title: "Trở cá & nêm lại gia vị", desc: "Kiểm tra cạn nước, nêm thêm ớt/tiêu nếu cần.", loud: true, priority: "Cao", auto: "" },
+          { time: "12:15", title: "Tắt bếp để nguội", desc: "Tắt gas, mở hé vung cho cá săn lại.", loud: true, priority: "Cao", auto: "" }
+        ]
+      },
+      {
+        id: "study",
+        icon: "📚",
+        name: "Ôn thi buổi tối",
+        timeSpan: "19:30 → 22:30",
+        description: "Lập bởi Trợ lý AI",
+        tasks: [
+          { time: "19:30", title: "Đọc từ vựng & ghi chú trọng tâm", desc: "Tự động mở app từ điển để ôn 30 từ mới.", loud: false, priority: "Bình thường", auto: "Mở app: Smart Dict" },
+          { time: "20:30", title: "Làm đề luyện tập", desc: "Bấm giờ 60 phút, không dùng điện thoại.", loud: false, priority: "Bình thường", auto: "" },
+          { time: "22:30", title: "Khóa màn hình & đi ngủ", desc: "Tự động đóng app và tắt màn hình để nghỉ sớm.", loud: false, priority: "Bình thường", auto: "Khóa màn hình" }
+        ]
+      }
+    ];
+
+    let selectedStation = hiddenStations[0];
+    let toastTimer = null;
+
+    function renderHiddenList() {
+      const container = document.getElementById("hidden-cards-container");
+      document.getElementById("list-count").textContent = hiddenStations.length;
+      document.getElementById("entry-count").textContent = hiddenStations.length;
+      document.getElementById("entry-badge").textContent = hiddenStations.length;
+
+      container.innerHTML = hiddenStations.map(st => {
+        const loudCount = st.tasks.filter(t => t.loud).length;
+        return `
+          <div class="hidden-station-card" id="hidden-card-${st.id}">
+            <button class="shift-collapsed-head" onclick="toggleHiddenShift('${st.id}')" aria-expanded="false" id="hidden-toggle-${st.id}">
+              <span class="card-title">${st.icon} ${st.name}</span>
+              <span class="shift-chevron">⌄</span>
+            </button>
+            <div class="shift-expanded-content" id="hidden-details-${st.id}" hidden>
+              <div class="expanded-meta">${st.timeSpan} <span>•</span> ${st.tasks.length} công việc <span>•</span> <span>📦 Đang ẩn</span></div>
+              ${st.description ? `<div class="card-desc">${st.description}</div>` : ""}
+              <div class="meta-row"><span class="meta-item">🔊 ${loudCount} chuông báo to</span></div>
+              <div class="card-hint">Các thao tác của ca làm:</div>
+              <div class="card-actions" style="margin-top:10px;">
+                <button class="btn-unhide" onclick="showToast('Mở chỉnh sửa ca: ${st.name}')">✎ Sửa</button>
+                <button class="btn-unhide" onclick="showToast('Đã hiện '${st.name}' ra danh sách chính')">Hiện ra</button>
+              </div>
+              <div class="card-actions" style="margin-top:8px;">
+                <button class="btn-unhide-start" onclick="showToast('Đã hiện &amp; BẮT ĐẦU CA '${st.name}'!')">▶ Hiện &amp; Bắt đầu ca</button>
+                <button class="btn-unhide" onclick="openDetail('${st.id}')">Xem công việc →</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function toggleHiddenShift(id) {
+      const details = document.getElementById(`hidden-details-${id}`);
+      const toggle = document.getElementById(`hidden-toggle-${id}`);
+      const card = document.getElementById(`hidden-card-${id}`);
+      const opening = details.hidden;
+      details.hidden = !opening;
+      toggle.setAttribute("aria-expanded", String(opening));
+      card.classList.toggle("expanded", opening);
+    }
+
+    function toggleMainShift() {
+      const details = document.getElementById('main-shift-details');
+      const toggle = document.getElementById('main-shift-toggle');
+      const card = document.getElementById('main-shift-card');
+      const opening = details.hidden;
+      details.hidden = !opening;
+      toggle.setAttribute('aria-expanded', String(opening));
+      card.classList.toggle('expanded', opening);
+    }
+
+    function openMainDetail() {
+      selectedStation = {
+        id: 'main', icon: '🔥', name: 'Ca sáng', timeSpan: '06:00 → 18:00',
+        description: 'Ca làm chính đang hoạt động.',
+        tasks: [
+          {time:'06:00', title:'Bắt đầu ca làm', desc:'Kiểm tra và chuẩn bị công việc đầu ca.', loud:false, priority:'Bình thường', auto:''},
+          {time:'12:00', title:'Nghỉ giữa ca', desc:'Thời gian nghỉ giữa ca.', loud:false, priority:'Bình thường', auto:''},
+          {time:'18:00', title:'Kết thúc ca', desc:'Hoàn tất công việc và bàn giao.', loud:false, priority:'Bình thường', auto:''}
+        ]
+      };
+      renderDetail();
+      document.getElementById('detail-station-name').textContent = '🔥 Ca sáng';
+      document.querySelector('.hidden-pill-top').style.display = 'none';
+      document.querySelector('.hidden-banner').style.display = 'none';
+      goScreen('detail');
+    }
+
+    function openDetail(id) {
+      selectedStation = hiddenStations.find(s => s.id === id) || hiddenStations[0];
+      renderDetail();
+      goScreen("detail");
+    }
+
+    function renderDetail() {
+      document.getElementById("detail-station-name").textContent = `${selectedStation.icon} ${selectedStation.name}`;
+      document.getElementById("detail-task-count").textContent = `${selectedStation.tasks.length} công việc trong ngày`;
+      document.querySelector('.hidden-pill-top').style.display = selectedStation.id === 'main' ? 'none' : '';
+      document.querySelector('.hidden-banner').style.display = selectedStation.id === 'main' ? 'none' : '';
+
+      const container = document.getElementById("detail-tasks-container");
+      container.innerHTML = selectedStation.tasks.map(t => `
+        <div class="task-card ${t.priority === 'Cao' ? 'high-priority' : ''}">
+          <div class="task-header">
+            <span class="time-badge">${t.time}</span>
+            <div class="task-title">${t.title}</div>
+            <span style="color:var(--text-secondary); font-size:14px; cursor:pointer;" onclick="showToast('Sửa việc: ${t.title}')">✎</span>
+          </div>
+          <div class="task-desc">${t.desc}</div>
+          <div class="task-tags">
+            ${t.loud ? `<span class="mini-tag loud">🔊 Chuông báo to</span>` : `<span class="mini-tag">🔔 Nhắc thường</span>`}
+            ${t.priority === 'Cao' ? `<span class="mini-tag loud">Ưu tiên cao</span>` : ""}
+            ${t.auto ? `<span class="mini-tag auto">⚡ ${t.auto}</span>` : ""}
+          </div>
+        </div>
+      `).join("");
+    }
+
+    function goScreen(name) {
+      document.querySelectorAll(".screen-container").forEach(el => el.classList.remove("active"));
+      document.getElementById(`screen-${name}`).classList.add("active");
+
+      document.querySelectorAll(".preview-btn").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.go === name);
+      });
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove("show"), 2300);
+    }
+
+    document.querySelectorAll(".preview-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        if (btn.dataset.go === "detail") renderDetail();
+        goScreen(btn.dataset.go);
+      });
+    });
+
+    renderHiddenList();
+    renderDetail();
+    goScreen("master");
+  </script>
+</body>
+</html>

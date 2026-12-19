@@ -13,9 +13,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -67,8 +69,8 @@ fun AiRoadmapPlannerDialog(
     var selectedAiTab by remember { mutableStateOf(0) } // 0 = Chat AI trong app, 1 = Nhờ AI ngoài & Dán JSON
     var externalPasteJsonInput by remember { mutableStateOf("") }
     var externalImportErrorMessage by remember { mutableStateOf<String?>(null) }
-    var externalRoadmapTopic by remember { mutableStateOf("Canh tác ngô lai 90 ngày") }
-    var externalRoadmapDays by remember { mutableStateOf("90") }
+    var externalRoadmapTopic by remember { mutableStateOf("") }
+    var externalRoadmapDays by remember { mutableStateOf("") }
     var externalRoadmapCategory by remember { mutableStateOf("Nông nghiệp") }
     var externalPlanType by remember { mutableStateOf(RoadmapPlanType.AUTO) }
     var externalGeneratedPrompt by remember { mutableStateOf("") }
@@ -163,7 +165,7 @@ fun AiRoadmapPlannerDialog(
                                             )
                                         }
                                         Text(
-                                            text = if (selectedAiTab == 0) "Trồng trọt, du lịch, học tập, sự kiện dài ngày" else "Tạo prompt cho ChatGPT, Claude & dán JSON",
+                                            text = if (selectedAiTab == 0) "Trồng trọt, du lịch, học tập, sự kiện dài ngày" else "Tạo yêu cầu cho ChatGPT, Gemini & dán lộ trình",
                                             color = Color(0xFFA7F3D0),
                                             fontSize = 11.sp
                                         )
@@ -218,7 +220,7 @@ fun AiRoadmapPlannerDialog(
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            "Nhờ AI khác & Dán JSON",
+                                            "Nhờ AI khác & Dán lịch",
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 13.sp,
                                             color = if (selectedAiTab == 1) Color(0xFF34D399) else Color(0xFF9CA3AF)
@@ -488,9 +490,9 @@ fun AiRoadmapPlannerDialog(
                                                     RoadmapPlanPreviewCard(
                                                         plan = message.roadmapPlan,
                                                         startDateStr = startDateStr,
-                                                        onApplyPlan = {
+                                                        onApplyPlan = { updatedPlan ->
                                                             viewModel.applyAndSaveRoadmap(
-                                                                plan = message.roadmapPlan,
+                                                                plan = updatedPlan,
                                                                 startDateStr = startDateStr,
                                                                 context = context
                                                             )
@@ -566,10 +568,14 @@ fun AiRoadmapPlannerDialog(
 fun RoadmapPlanPreviewCard(
     plan: AiRoadmapPlan,
     startDateStr: String,
-    onApplyPlan: () -> Unit,
+    onApplyPlan: (AiRoadmapPlan) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var expandedTasks by remember { mutableStateOf(false) }
+    var editableTasks by remember(plan) { mutableStateOf(plan.tasks) }
+    val effectivePlan = remember(plan, editableTasks) { plan.copy(tasks = editableTasks) }
+    val loudCount = editableTasks.count { it.hasLoudAlarm }
+    val allLoud = editableTasks.isNotEmpty() && loudCount == editableTasks.size
 
     Card(
         shape = RoundedCornerShape(16.dp),
@@ -682,21 +688,21 @@ fun RoadmapPlanPreviewCard(
             Spacer(modifier = Modifier.height(10.dp))
 
             // Milestone preview list (first 3 or all)
-            val displayedTasks = if (expandedTasks) plan.tasks else plan.tasks.take(3)
+            val displayedTasks = if (expandedTasks) editableTasks else editableTasks.take(3)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                displayedTasks.forEachIndexed { index, step ->
+                displayedTasks.forEach { step ->
                     PlanStepRow(step = step, startDateStr = startDateStr)
                 }
             }
 
-            if (plan.tasks.size > 3) {
+            if (editableTasks.size > 3) {
                 Spacer(modifier = Modifier.height(6.dp))
                 TextButton(
                     onClick = { expandedTasks = !expandedTasks },
                     modifier = Modifier.align(Alignment.CenterHorizontally)
                 ) {
                     Text(
-                        text = if (expandedTasks) "Thu gọn danh sách" else "Xem toàn bộ ${plan.tasks.size} mốc công việc",
+                        text = if (expandedTasks) "Thu gọn danh sách" else "Xem toàn bộ ${editableTasks.size} mốc công việc",
                         color = Color(0xFF34D399),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
@@ -710,11 +716,103 @@ fun RoadmapPlanPreviewCard(
                 }
             }
 
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Bulk Loud Alarm Controls in Preview
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (loudCount > 0) Color(0xFF7F1D1D).copy(alpha = 0.28f) else Color(0xFF1A202C),
+                border = BorderStroke(
+                    1.dp,
+                    if (loudCount > 0) Color(0xFFEF4444).copy(alpha = 0.45f) else Color(0xFF2D3748)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = if (loudCount > 0) Icons.Default.NotificationsActive else Icons.Default.NotificationsNone,
+                            contentDescription = "Chuông báo thức to (quan trọng)",
+                            tint = if (loudCount > 0) Color(0xFFFCA5A5) else Color(0xFF9CA3AF),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Chuông báo thức to (quan trọng): $loudCount/${editableTasks.size} mốc",
+                            color = if (loudCount > 0) Color(0xFFFCA5A5) else Color(0xFFD1D5DB),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                editableTasks = editableTasks.map { it.copy(hasLoudAlarm = true) }
+                            },
+                            enabled = !allLoud,
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFDC2626),
+                                contentColor = Color.White,
+                                disabledContainerColor = Color(0xFF7F1D1D).copy(alpha = 0.5f),
+                                disabledContentColor = Color(0xFFFCA5A5)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_preview_roadmap_loud_apply_all")
+                        ) {
+                            Text(
+                                text = if (allLoud) "Đã bật tất cả" else "Áp dụng tất cả",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                editableTasks = editableTasks.map { it.copy(hasLoudAlarm = false) }
+                            },
+                            enabled = loudCount > 0,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (loudCount > 0) Color(0xFFEF4444).copy(alpha = 0.7f) else Color(0xFF374151)
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = Color(0xFFFCA5A5),
+                                disabledContentColor = Color(0xFF6B7280)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_preview_roadmap_loud_cancel_all")
+                        ) {
+                            Text(
+                                text = "Hủy chuông to tất cả",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(14.dp))
 
             // Primary Apply Button
             Button(
-                onClick = onApplyPlan,
+                onClick = { onApplyPlan(effectivePlan) },
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Color(0xFF10B981),
@@ -807,13 +905,6 @@ fun PlanStepRow(
                         }
                     }
                 }
-                if (step.phase.isNotBlank()) {
-                    Text(
-                        text = step.phase,
-                        color = Color(0xFF6EE7B7),
-                        fontSize = 10.sp
-                    )
-                }
                 if (step.instruction.isNotBlank()) {
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
@@ -824,6 +915,21 @@ fun PlanStepRow(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                if (step.hasLoudAlarm) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = Color(0xFF7F1D1D).copy(alpha = 0.45f)
+                    ) {
+                        Text(
+                            text = "🔊 Chuông báo thức to",
+                            color = Color(0xFFFCA5A5),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
                 }
             }
         }
@@ -858,9 +964,9 @@ fun ExternalAiRoadmapPromptAndImportView(
     val scrollState = rememberScrollState()
     val sdf = remember { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()) }
 
-    // Phân tích ý định & phát hiện xung đột thời lượng
+    // Phân tích ý định & phát hiện xung đột khi người dùng chủ động nhập số ngày lớn cho sự kiện ngắn
     val intentAnalysis = remember(topicInput, durationDaysInput, planTypeInput) {
-        viewModel.analyzeRoadmapIntent(topicInput, durationDaysInput.toIntOrNull() ?: 90, planTypeInput)
+        viewModel.analyzeRoadmapIntent(topicInput, durationDaysInput.trim().toIntOrNull(), planTypeInput)
     }
 
     Column(
@@ -877,13 +983,14 @@ fun ExternalAiRoadmapPromptAndImportView(
             contentPadding = PaddingValues(vertical = 2.dp)
         ) {
             val suggestions = listOf(
-                Triple("🌽 Canh tác ngô lai 90 ngày", "90", "Nông nghiệp"),
-                Triple("✈️ Chuyến bay Busan về VN (4h)", "2", "Du lịch"),
-                Triple("🔀 Chuẩn bị về nước 60 ngày + Bay 4h", "65", "Du lịch"),
-                Triple("🍅 Trồng cà chua hữu cơ 100 ngày", "100", "Nông nghiệp"),
-                Triple("🇰🇷 Học tiếng Hàn sơ cấp 90 ngày", "90", "Học tập"),
-                Triple("🏥 Đi khám bệnh (2 tiếng)", "1", "Sức khỏe"),
-                Triple("🛵 Phượt Xuyên Việt 30 ngày", "30", "Du lịch")
+                Triple("1 tuần đi chơi ở Hà Nội", "", "Du lịch"),
+                Triple("🌽 Canh tác ngô lai 90 ngày", "", "Nông nghiệp"),
+                Triple("✈️ Chuyến bay Busan về VN (4h)", "", "Du lịch"),
+                Triple("🔀 Chuẩn bị về nước 60 ngày + Bay 4h", "", "Du lịch"),
+                Triple("🍅 Trồng cà chua hữu cơ 100 ngày", "", "Nông nghiệp"),
+                Triple("🇰🇷 Học tiếng Hàn sơ cấp 90 ngày", "", "Học tập"),
+                Triple("🏥 Đi khám bệnh (2 tiếng)", "", "Sức khỏe"),
+                Triple("🛵 Phượt Xuyên Việt 30 ngày", "", "Du lịch")
             )
             items(suggestions) { (title, days, cat) ->
                 Surface(
@@ -897,14 +1004,14 @@ fun ExternalAiRoadmapPromptAndImportView(
                         val pType = when {
                             title.contains("Chuyến bay") || title.contains("khám") -> RoadmapPlanType.SHORT_EVENT
                             title.contains("Chuẩn bị về nước") -> RoadmapPlanType.HYBRID
-                            else -> RoadmapPlanType.MULTI_DAY
+                            else -> RoadmapPlanType.AUTO
                         }
                         onPlanTypeChange(pType)
                         onGeneratedPromptChange(
                             viewModel.generateExternalRoadmapPrompt(
                                 topic = title,
                                 startDate = startDateStr,
-                                durationDays = days.toIntOrNull() ?: 30,
+                                durationDays = days.toIntOrNull(),
                                 category = cat,
                                 planType = pType
                             )
@@ -948,13 +1055,13 @@ fun ExternalAiRoadmapPromptAndImportView(
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
                         Text(
-                            text = "1. Tạo Prompt để nhờ AI khác",
+                            text = "1. Tạo yêu cầu để nhờ AI khác",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White
                         )
                         Text(
-                            text = "Tạo prompt kèm cấu trúc JSON chuẩn cho ChatGPT, Claude, DeepSeek...",
+                            text = "Soạn sẵn đoạn yêu cầu dễ đọc để bạn gửi cho ChatGPT, Gemini, Claude...",
                             fontSize = 11.sp,
                             color = Color(0xFF9CA3AF)
                         )
@@ -967,7 +1074,14 @@ fun ExternalAiRoadmapPromptAndImportView(
                     value = topicInput,
                     onValueChange = onTopicChange,
                     label = { Text("Mục tiêu / Nhu cầu lộ trình", fontSize = 12.sp) },
-                    placeholder = { Text("Ví dụ: Chuyến bay Busan về VN lúc 23:00, Trồng cà chua 100 ngày...", fontSize = 12.sp) },
+                    placeholder = { Text("Ví dụ: gợi ý địa điểm 1 tuần đi chơi ở Hà Nội, Trồng cà chua...", fontSize = 12.sp) },
+                    trailingIcon = if (topicInput.isNotBlank()) {
+                        {
+                            IconButton(onClick = { onTopicChange("") }) {
+                                Icon(Icons.Default.Close, contentDescription = "Xóa nội dung", tint = Color(0xFF9CA3AF), modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    } else null,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -1189,12 +1303,20 @@ fun ExternalAiRoadmapPromptAndImportView(
                         }
                     }
 
-                    // Duration days input
+                    // Duration days input (optional - blank means AI decides from topic)
                     OutlinedTextField(
                         value = durationDaysInput,
-                        onValueChange = onDurationDaysChange,
-                        label = { Text("Số ngày", fontSize = 11.sp) },
-                        placeholder = { Text("90") },
+                        onValueChange = { raw -> onDurationDaysChange(raw.filter { it.isDigit() }) },
+                        label = { Text("Số ngày (tùy chọn)", fontSize = 11.sp) },
+                        placeholder = { Text("Tự động", fontSize = 12.sp, color = Color(0xFF9CA3AF)) },
+                        trailingIcon = if (durationDaysInput.isNotBlank()) {
+                            {
+                                IconButton(onClick = { onDurationDaysChange("") }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Xóa số ngày", tint = Color(0xFF9CA3AF), modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        } else null,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.weight(1f),
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
@@ -1252,7 +1374,7 @@ fun ExternalAiRoadmapPromptAndImportView(
                 ) {
                     Button(
                         onClick = {
-                            val days = durationDaysInput.toIntOrNull() ?: 30
+                            val days = durationDaysInput.trim().toIntOrNull()?.takeIf { it > 0 }
                             val prompt = viewModel.generateExternalRoadmapPrompt(
                                 topic = topicInput,
                                 startDate = startDateStr,
@@ -1267,14 +1389,14 @@ fun ExternalAiRoadmapPromptAndImportView(
                     ) {
                         Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("⚡ Tạo Prompt ngay", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 13.sp)
+                        Text("⚡ Tạo yêu cầu ngay", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 13.sp)
                     }
 
                     if (generatedPrompt.isNotBlank()) {
                         FilledTonalButton(
                             onClick = {
                                 clipboardManager.setText(AnnotatedString(generatedPrompt))
-                                Toast.makeText(context, "Đã sao chép Prompt vào bộ nhớ tạm! Bạn có thể dán vào ChatGPT / Claude ngay.", Toast.LENGTH_LONG).show()
+                                Toast.makeText(context, "Đã sao chép nội dung yêu cầu! Bạn có thể dán sang ChatGPT / Gemini ngay.", Toast.LENGTH_LONG).show()
                             },
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.filledTonalButtonColors(
@@ -1284,7 +1406,7 @@ fun ExternalAiRoadmapPromptAndImportView(
                         ) {
                             Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("📋 Sao chép", fontSize = 12.sp)
+                            Text("📋 Sao chép yêu cầu", fontSize = 12.sp)
                         }
                     }
                 }
@@ -1305,7 +1427,7 @@ fun ExternalAiRoadmapPromptAndImportView(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "📄 Văn bản Prompt hoàn chỉnh:",
+                                    text = "📄 Nội dung yêu cầu đã soạn sẵn:",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFF34D399)
@@ -1313,7 +1435,7 @@ fun ExternalAiRoadmapPromptAndImportView(
                                 TextButton(
                                     onClick = {
                                         clipboardManager.setText(AnnotatedString(generatedPrompt))
-                                        Toast.makeText(context, "Đã sao chép Prompt!", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, "Đã sao chép nội dung yêu cầu!", Toast.LENGTH_SHORT).show()
                                     },
                                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
@@ -1363,13 +1485,13 @@ fun ExternalAiRoadmapPromptAndImportView(
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
                         Text(
-                            text = "2. Dán kết quả JSON từ AI khác vào đây",
+                            text = "2. Dán lộ trình từ AI khác vào đây",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White
                         )
                         Text(
-                            text = "Dán khối JSON (hoặc toàn bộ câu trả lời của AI khác) để tạo lộ trình ngay lập tức",
+                            text = "Dán câu trả lời bằng tiếng Việt của AI khác vào đây để tự động tạo lộ trình vào ứng dụng",
                             fontSize = 11.sp,
                             color = Color(0xFF9CA3AF)
                         )
@@ -1390,13 +1512,13 @@ fun ExternalAiRoadmapPromptAndImportView(
                                 onErrorMessageChange(null)
                                 Toast.makeText(context, "Đã dán nội dung từ bộ nhớ tạm!", Toast.LENGTH_SHORT).show()
                             } else {
-                                Toast.makeText(context, "Bộ nhớ tạm (Clipboard) đang trống!", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Bộ nhớ tạm đang trống!", Toast.LENGTH_SHORT).show()
                             }
                         }
                     ) {
                         Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFF34D399))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Dán từ bộ nhớ tạm (Paste)", fontSize = 12.sp, color = Color(0xFF34D399))
+                        Text("Dán nhanh từ bộ nhớ tạm", fontSize = 12.sp, color = Color(0xFF34D399))
                     }
                 }
 
@@ -1406,10 +1528,10 @@ fun ExternalAiRoadmapPromptAndImportView(
                         onPasteJsonChange(it)
                         onErrorMessageChange(null)
                     },
-                    label = { Text("Dán văn bản hoặc mã JSON của AI vào đây", fontSize = 12.sp) },
+                    label = { Text("Dán nội dung lộ trình của AI vào đây", fontSize = 12.sp) },
                     placeholder = {
                         Text(
-                            "Ví dụ dán:\n{\n  \"title\": \"Canh tác ngô lai 90 ngày\",\n  \"totalDays\": 90,\n  \"tasks\": [...]\n}",
+                            "Ví dụ dán:\n=== LỘ TRÌNH KẾ HOẠCH ===\nTên lộ trình: Canh tác ngô lai 90 ngày\n- Ngày 1 | 07:30 | Giai đoạn 1 | Làm đất & gieo hạt | Cày bừa tơi xốp | Ưu tiên: Cao | Chuông: Thường",
                             fontSize = 11.sp,
                             color = Color(0xFF6B7280)
                         )
@@ -1478,7 +1600,7 @@ fun ExternalAiRoadmapPromptAndImportView(
                 ) {
                     Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("🚀 Nhập lộ trình vào App ngay", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color.White)
+                    Text("🚀 Tạo lộ trình vào App ngay", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color.White)
                 }
             }
         }

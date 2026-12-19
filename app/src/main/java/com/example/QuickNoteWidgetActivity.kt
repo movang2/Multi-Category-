@@ -1,7 +1,6 @@
 package com.example
 
-import android.app.DatePickerDialog
-import android.app.TimePickerDialog
+import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -11,6 +10,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -20,9 +20,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
@@ -45,6 +47,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 class QuickNoteWidgetActivity : ComponentActivity() {
 
@@ -55,6 +58,7 @@ class QuickNoteWidgetActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.example.receivers.ReminderReceiver.stopAlarm(this)
 
         val initialTab = intent.getIntExtra(EXTRA_TAB, 0)
         val initialNoteId = intent.getStringExtra(EXTRA_EDIT_NOTE_ID)
@@ -80,6 +84,11 @@ class QuickNoteWidgetActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        com.example.receivers.ReminderReceiver.stopAlarm(this)
     }
 }
 
@@ -112,11 +121,20 @@ fun QuickNoteWidgetScreen(
         }
     }
 
+    var hasUnsavedDraft by remember { mutableStateOf(false) }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0x99000000))
-            .clickable(onClick = onDismiss),
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {
+                if (selectedTab != 0 || !hasUnsavedDraft) {
+                    onDismiss()
+                }
+            },
         contentAlignment = Alignment.Center
     ) {
         Card(
@@ -124,7 +142,10 @@ fun QuickNoteWidgetScreen(
                 .fillMaxWidth(0.94f)
                 .widthIn(max = 560.dp)
                 .heightIn(max = 680.dp)
-                .clickable(enabled = false) {}, // Prevent clicks from dismissing dialog
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {},
             shape = RoundedCornerShape(22.dp),
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surface
@@ -283,6 +304,7 @@ fun QuickNoteWidgetScreen(
                 Box(modifier = Modifier.weight(1f)) {
                     if (selectedTab == 0) {
                         WidgetNewNoteView(
+                            onDraftChanged = { hasDraft -> hasUnsavedDraft = hasDraft },
                             onSaveSuccess = {
                                 onDismiss()
                             }
@@ -311,11 +333,27 @@ fun QuickNoteWidgetScreen(
                                     val updated = note.copy(
                                         hasNotification = false,
                                         reminderTime = null,
+                                        hasLoudAlarm = false,
                                         isNotificationTriggered = false,
                                         updatedAt = System.currentTimeMillis()
                                     )
                                     QuickNoteAlarmHelper.saveOrUpdateNote(context, updated)
                                     Toast.makeText(context, "Đã tắt thông báo của ghi chú này", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            onToggleLoudAlarm = { note ->
+                                coroutineScope.launch {
+                                    val newLoud = !note.hasLoudAlarm
+                                    val updated = note.copy(
+                                        hasLoudAlarm = newLoud,
+                                        updatedAt = System.currentTimeMillis()
+                                    )
+                                    QuickNoteAlarmHelper.saveOrUpdateNote(context, updated)
+                                    Toast.makeText(
+                                        context,
+                                        if (newLoud) "🔊 Đã bật chuông báo thức to cho ghi chú này" else "🔕 Đã chuyển sang chuông êm",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 }
                             },
                             onDeleteNote = { note ->
@@ -369,23 +407,33 @@ fun QuickNoteWidgetScreen(
  */
 @Composable
 fun WidgetNewNoteView(
+    onDraftChanged: (Boolean) -> Unit = {},
     onSaveSuccess: () -> Unit
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    var noteText by remember { mutableStateOf("") }
-    var pinned by remember { mutableStateOf(false) }
+    var noteText by rememberSaveable { mutableStateOf("") }
+    var pinned by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(noteText) {
+        onDraftChanged(noteText.isNotBlank())
+    }
 
     // Notification states
-    var hasNotification by remember { mutableStateOf(false) }
-    var notificationMode by remember { mutableStateOf(0) } // 0 = Sau X phút, 1 = Giờ cụ thể
-    var minutesOffsetStr by remember { mutableStateOf("2") } // Mặc định 2 phút
+    var hasNotification by rememberSaveable { mutableStateOf(false) }
+    var hasLoudAlarm by rememberSaveable { mutableStateOf(false) }
+    var notificationMode by rememberSaveable { mutableStateOf(0) } // 0 = Sau X phút, 1 = Giờ cụ thể
+    var minutesOffsetStr by rememberSaveable { mutableStateOf("2") } // Mặc định 2 phút
 
-    val nowCal = remember { Calendar.getInstance() }
-    var selectedHour by remember { mutableStateOf((nowCal.get(Calendar.HOUR_OF_DAY) + 1) % 24) }
-    var selectedMinute by remember { mutableStateOf(0) }
-    var selectedDateType by remember { mutableStateOf(0) } // 0 = Hôm nay, 1 = Ngày mai, 2 = Ngày khác
-    var customDateCalendar by remember { mutableStateOf(Calendar.getInstance()) }
+    val initialHour = remember { (Calendar.getInstance().get(Calendar.HOUR_OF_DAY) + 1) % 24 }
+    var selectedHour by rememberSaveable { mutableStateOf(initialHour) }
+    var selectedMinute by rememberSaveable { mutableStateOf(0) }
+    var selectedDateType by rememberSaveable { mutableStateOf(0) } // 0 = Hôm nay, 1 = Ngày mai, 2 = Ngày khác
+    var customDateMillis by rememberSaveable { mutableStateOf(System.currentTimeMillis()) }
+
+    var showTimePickerDialog by remember { mutableStateOf(false) }
+    var showDatePickerDialog by remember { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
 
     // Calculated target trigger timestamp
     val calculatedReminderTimeMs: Long? = remember(
@@ -395,7 +443,7 @@ fun WidgetNewNoteView(
         selectedHour,
         selectedMinute,
         selectedDateType,
-        customDateCalendar.timeInMillis
+        customDateMillis
     ) {
         if (!hasNotification) return@remember null
 
@@ -403,31 +451,29 @@ fun WidgetNewNoteView(
             val mins = (minutesOffsetStr.trim().toIntOrNull() ?: 2).coerceAtLeast(1)
             System.currentTimeMillis() + (mins * 60 * 1000L)
         } else {
-            val cal = Calendar.getInstance().apply {
-                when (selectedDateType) {
-                    0 -> {} // Hôm nay
-                    1 -> add(Calendar.DAY_OF_YEAR, 1) // Ngày mai
-                    2 -> timeInMillis = customDateCalendar.timeInMillis // Ngày khác
-                }
-                set(Calendar.HOUR_OF_DAY, selectedHour)
-                set(Calendar.MINUTE, selectedMinute)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }
-            if (selectedDateType == 0 && cal.timeInMillis <= System.currentTimeMillis()) {
-                cal.add(Calendar.DAY_OF_YEAR, 1)
-            }
-            cal.timeInMillis
+            val cal = Calendar.getInstance().apply { timeInMillis = customDateMillis }
+            QuickNoteAlarmHelper.computeSpecificReminderTimeMs(
+                selectedDateType = selectedDateType,
+                customYear = cal.get(Calendar.YEAR),
+                customMonth = cal.get(Calendar.MONTH),
+                customDayOfMonth = cal.get(Calendar.DAY_OF_MONTH),
+                selectedHour = selectedHour,
+                selectedMinute = selectedMinute
+            )
         }
     }
 
     val scrollState = rememberScrollState()
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(scrollState)
+        modifier = Modifier.fillMaxSize()
     ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(scrollState)
+        ) {
         OutlinedTextField(
             value = noteText,
             onValueChange = { noteText = it },
@@ -592,18 +638,7 @@ fun WidgetNewNoteView(
                             ) {
                                 Text("Giờ thông báo:", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                 OutlinedButton(
-                                    onClick = {
-                                        TimePickerDialog(
-                                            context,
-                                            { _, hourOfDay, minute ->
-                                                selectedHour = hourOfDay
-                                                selectedMinute = minute
-                                            },
-                                            selectedHour,
-                                            selectedMinute,
-                                            true
-                                        ).show()
-                                    },
+                                    onClick = { showTimePickerDialog = true },
                                     shape = RoundedCornerShape(8.dp)
                                 ) {
                                     Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -618,56 +653,127 @@ fun WidgetNewNoteView(
 
                             Spacer(modifier = Modifier.height(8.dp))
 
+                            val customDateFmt = remember { SimpleDateFormat("dd/MM", Locale.getDefault()) }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                listOf("Hôm nay", "Ngày mai", "Ngày khác...").forEachIndexed { idx, title ->
-                                    FilterChip(
-                                        selected = selectedDateType == idx,
-                                        onClick = {
-                                            selectedDateType = idx
-                                            if (idx == 2) {
-                                                val now = Calendar.getInstance()
-                                                DatePickerDialog(
-                                                    context,
-                                                    { _, year, month, dayOfMonth ->
-                                                        customDateCalendar = Calendar.getInstance().apply {
-                                                            set(year, month, dayOfMonth)
-                                                        }
-                                                    },
-                                                    now.get(Calendar.YEAR),
-                                                    now.get(Calendar.MONTH),
-                                                    now.get(Calendar.DAY_OF_MONTH)
-                                                ).show()
-                                            }
-                                        },
-                                        label = { Text(title, fontSize = 11.sp) }
+                                FilterChip(
+                                    selected = selectedDateType == 0,
+                                    onClick = { selectedDateType = 0 },
+                                    label = { Text("Hôm nay", fontSize = 11.sp) }
+                                )
+                                FilterChip(
+                                    selected = selectedDateType == 1,
+                                    onClick = { selectedDateType = 1 },
+                                    label = { Text("Ngày mai", fontSize = 11.sp) }
+                                )
+                                FilterChip(
+                                    selected = selectedDateType == 2,
+                                    onClick = {
+                                        selectedDateType = 2
+                                        showDatePickerDialog = true
+                                    },
+                                    label = {
+                                        Text(
+                                            if (selectedDateType == 2) "Ngày ${customDateFmt.format(Date(customDateMillis))}"
+                                            else "Ngày khác...",
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // Loud Alarm Toggle Card
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (hasLoudAlarm) Color(0xFF7F1D1D).copy(alpha = 0.45f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (hasLoudAlarm) Color(0xFFEF4444).copy(alpha = 0.7f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { hasLoudAlarm = !hasLoudAlarm }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = if (hasLoudAlarm) Icons.AutoMirrored.Filled.VolumeUp else Icons.Default.NotificationsNone,
+                                        contentDescription = null,
+                                        tint = if (hasLoudAlarm) Color(0xFFFCA5A5) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
                                     )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column {
+                                        Text(
+                                            text = if (hasLoudAlarm) "🔊 Bật chuông báo thức to" else "🔕 Thông báo tiêu chuẩn",
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 12.sp,
+                                            color = if (hasLoudAlarm) Color(0xFFFCA5A5) else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = if (hasLoudAlarm) "Kêu chuông lớn + rung (vuốt xóa thông báo hoặc bấm Tắt chuông để dừng)" else "Chỉ phát thông báo nhẹ như mặc định",
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
+                                Switch(
+                                    checked = hasLoudAlarm,
+                                    onCheckedChange = { hasLoudAlarm = it },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color(0xFFEF4444),
+                                        checkedTrackColor = Color(0xFF7F1D1D)
+                                    )
+                                )
                             }
                         }
 
                         // Live Preview Banner
                         calculatedReminderTimeMs?.let { timeMs ->
                             Spacer(modifier = Modifier.height(10.dp))
-                            val sdf = SimpleDateFormat("HH:mm - EEEE, dd/MM", Locale("vi"))
-                            val remainingMins = ((timeMs - System.currentTimeMillis()) / (60 * 1000L)).coerceAtLeast(0)
+                            val sdf = remember { SimpleDateFormat("HH:mm - EEEE, dd/MM", Locale.forLanguageTag("vi-VN")) }
+                            val diffMs = timeMs - System.currentTimeMillis()
+                            val isPastTime = diffMs <= 0L
+                            val remainingMins = (diffMs / (60 * 1000L)).coerceAtLeast(0)
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = Color(0xFF042F2E),
+                                color = if (isPastTime) Color(0xFF3F2312) else if (hasLoudAlarm) Color(0xFF450A0A) else Color(0xFF042F2E),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(Icons.Default.Alarm, contentDescription = null, tint = Color(0xFF2DD4BF), modifier = Modifier.size(14.dp))
+                                    Icon(
+                                        imageVector = if (isPastTime) Icons.Default.Warning else if (hasLoudAlarm) Icons.AutoMirrored.Filled.VolumeUp else Icons.Default.Alarm,
+                                        contentDescription = null,
+                                        tint = if (isPastTime) Color(0xFFFBBF24) else if (hasLoudAlarm) Color(0xFFFCA5A5) else Color(0xFF2DD4BF),
+                                        modifier = Modifier.size(14.dp)
+                                    )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "Nhắc lúc ${sdf.format(Date(timeMs))} (sau $remainingMins phút)",
+                                        text = if (isPastTime) {
+                                            "Đã chọn thời điểm quá khứ (${sdf.format(Date(timeMs))}) — vẫn lưu ghi chú"
+                                        } else {
+                                            val prefix = if (hasLoudAlarm) "🔊 Chuông to lúc" else "Nhắc lúc"
+                                            "$prefix ${sdf.format(Date(timeMs))} (sau $remainingMins phút)"
+                                        },
                                         fontSize = 11.sp,
-                                        color = Color(0xFF2DD4BF),
+                                        color = if (isPastTime) Color(0xFFFDE68A) else if (hasLoudAlarm) Color(0xFFFECACA) else Color(0xFF2DD4BF),
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
@@ -677,16 +783,19 @@ fun WidgetNewNoteView(
                 }
             }
         }
+        Spacer(modifier = Modifier.height(8.dp))
+        }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        // Save Button Row
+        // Save Button Row pinned cleanly at bottom
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Button(
+                enabled = !isSaving,
                 onClick = {
                     val textToSave = noteText.trim()
                     if (textToSave.isEmpty()) {
@@ -694,29 +803,47 @@ fun WidgetNewNoteView(
                         return@Button
                     }
 
+                    isSaving = true
                     coroutineScope.launch {
-                        val validReminder = hasNotification && calculatedReminderTimeMs != null
-                        val newNote = QuickNote(
-                            text = textToSave,
-                            pinned = pinned,
-                            createdAt = System.currentTimeMillis(),
-                            updatedAt = System.currentTimeMillis(),
-                            hasNotification = validReminder,
-                            reminderTime = if (validReminder) calculatedReminderTimeMs else null,
-                            isNotificationTriggered = false
-                        )
-                        QuickNoteAlarmHelper.saveOrUpdateNote(context, newNote)
-                        if (validReminder && calculatedReminderTimeMs != null) {
-                            val timeFmt = SimpleDateFormat("HH:mm - dd/MM", Locale.getDefault())
+                        try {
+                            val appCtx = context.applicationContext
+                            val validReminder = hasNotification && calculatedReminderTimeMs != null
+                            val newNote = QuickNote(
+                                text = textToSave,
+                                pinned = pinned,
+                                createdAt = System.currentTimeMillis(),
+                                updatedAt = System.currentTimeMillis(),
+                                hasNotification = validReminder,
+                                reminderTime = if (validReminder) calculatedReminderTimeMs else null,
+                                isNotificationTriggered = false,
+                                hasLoudAlarm = validReminder && hasLoudAlarm
+                            )
+                            QuickNoteAlarmHelper.saveOrUpdateNote(appCtx, newNote)
+                            if (validReminder && calculatedReminderTimeMs != null) {
+                                val timeFmt = SimpleDateFormat("HH:mm - dd/MM", Locale.getDefault())
+                                val toastText = if (calculatedReminderTimeMs > System.currentTimeMillis()) {
+                                    if (hasLoudAlarm) {
+                                        "🔊 Đã lưu & hẹn CHUÔNG TO lúc ${timeFmt.format(Date(calculatedReminderTimeMs))}"
+                                    } else {
+                                        "⏰ Đã lưu & hẹn giờ nhắc lúc ${timeFmt.format(Date(calculatedReminderTimeMs))}"
+                                    }
+                                } else {
+                                    "Đã lưu ghi chú (${timeFmt.format(Date(calculatedReminderTimeMs))})"
+                                }
+                                Toast.makeText(appCtx, toastText, Toast.LENGTH_LONG).show()
+                            } else {
+                                Toast.makeText(appCtx, "Đã lưu ghi chú nhanh", Toast.LENGTH_SHORT).show()
+                            }
+                            onSaveSuccess()
+                        } catch (e: Exception) {
+                            e.printStackTrace()
+                            isSaving = false
                             Toast.makeText(
                                 context,
-                                "⏰ Đã lưu & hẹn giờ nhắc lúc ${timeFmt.format(Date(calculatedReminderTimeMs))}",
+                                "Lỗi khi lưu ghi chú: ${e.localizedMessage ?: "Thử lại"}",
                                 Toast.LENGTH_LONG
                             ).show()
-                        } else {
-                            Toast.makeText(context, "Đã lưu ghi chú nhanh", Toast.LENGTH_SHORT).show()
                         }
-                        onSaveSuccess()
                     }
                 },
                 colors = ButtonDefaults.buttonColors(
@@ -727,9 +854,36 @@ fun WidgetNewNoteView(
             ) {
                 Icon(if (hasNotification) Icons.Default.AlarmOn else Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(if (hasNotification) "Lưu & Bật thông báo" else "Lưu ghi chú", fontWeight = FontWeight.Bold)
+                Text(
+                    text = if (isSaving) "Đang lưu..." else if (hasNotification) "Lưu & Bật thông báo" else "Lưu ghi chú",
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
+    }
+
+    if (showTimePickerDialog) {
+        WidgetComposeTimePickerDialog(
+            initialHour = selectedHour,
+            initialMinute = selectedMinute,
+            onDismiss = { showTimePickerDialog = false },
+            onConfirm = { h, m ->
+                selectedHour = h
+                selectedMinute = m
+                showTimePickerDialog = false
+            }
+        )
+    }
+
+    if (showDatePickerDialog) {
+        WidgetComposeDatePickerDialog(
+            initialLocalMillis = customDateMillis,
+            onDismiss = { showDatePickerDialog = false },
+            onConfirm = { pickedLocalMillis ->
+                customDateMillis = pickedLocalMillis
+                showDatePickerDialog = false
+            }
+        )
     }
 }
 
@@ -742,6 +896,7 @@ fun WidgetNotesListView(
     onEditNote: (QuickNote) -> Unit,
     onFastRearm: (QuickNote, Int) -> Unit,
     onCancelAlarm: (QuickNote) -> Unit,
+    onToggleLoudAlarm: (QuickNote) -> Unit,
     onDeleteNote: (QuickNote) -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -842,6 +997,7 @@ fun WidgetNotesListView(
                         onEdit = { onEditNote(note) },
                         onFastRearm = { mins -> onFastRearm(note, mins) },
                         onCancelAlarm = { onCancelAlarm(note) },
+                        onToggleLoudAlarm = { onToggleLoudAlarm(note) },
                         onDelete = { onDeleteNote(note) }
                     )
                 }
@@ -859,6 +1015,7 @@ fun WidgetNoteItemCard(
     onEdit: () -> Unit,
     onFastRearm: (Int) -> Unit,
     onCancelAlarm: () -> Unit,
+    onToggleLoudAlarm: () -> Unit,
     onDelete: () -> Unit
 ) {
     val now = System.currentTimeMillis()
@@ -901,6 +1058,27 @@ fun WidgetNoteItemCard(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (note.hasNotification) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (note.hasLoudAlarm) Color(0xFF7F1D1D).copy(alpha = 0.6f) else MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(
+                                1.dp,
+                                if (note.hasLoudAlarm) Color(0xFFEF4444).copy(alpha = 0.6f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+                            ),
+                            modifier = Modifier
+                                .padding(end = 6.dp)
+                                .clickable { onToggleLoudAlarm() }
+                        ) {
+                            Text(
+                                text = if (note.hasLoudAlarm) "🔊 Chuông to" else "🔕 Chuông êm",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (note.hasLoudAlarm) Color(0xFFFCA5A5) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                     IconButton(onClick = onEdit, modifier = Modifier.size(24.dp)) {
                         Icon(Icons.Default.Edit, contentDescription = "Sửa", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
                     }
@@ -1076,13 +1254,14 @@ fun WidgetEditNoteReminderDialog(
     onSave: (QuickNote) -> Unit
 ) {
     val context = LocalContext.current
-    var text by remember { mutableStateOf(note.text) }
-    var pinned by remember { mutableStateOf(note.pinned) }
+    var text by rememberSaveable(note.id) { mutableStateOf(note.text) }
+    var pinned by rememberSaveable(note.id) { mutableStateOf(note.pinned) }
 
     // Notification states
-    var hasNotification by remember { mutableStateOf(note.hasNotification) }
-    var notificationMode by remember { mutableStateOf(0) } // 0 = Sau X phút, 1 = Giờ cụ thể
-    var minutesOffsetStr by remember { mutableStateOf("2") }
+    var hasNotification by rememberSaveable(note.id) { mutableStateOf(note.hasNotification) }
+    var hasLoudAlarm by rememberSaveable(note.id) { mutableStateOf(note.hasLoudAlarm) }
+    var notificationMode by rememberSaveable(note.id) { mutableStateOf(0) } // 0 = Sau X phút, 1 = Giờ cụ thể
+    var minutesOffsetStr by rememberSaveable(note.id) { mutableStateOf("2") }
 
     val nowCal = remember { Calendar.getInstance() }
     var selectedHour by remember {
@@ -1103,14 +1282,12 @@ fun WidgetEditNoteReminderDialog(
         }
         mutableStateOf(m)
     }
-    var selectedDateType by remember { mutableStateOf(0) }
-    var customDateCalendar by remember {
-        val c = Calendar.getInstance()
-        if (note.reminderTime != null) {
-            c.timeInMillis = note.reminderTime
-        }
-        mutableStateOf(c)
+    var selectedDateType by rememberSaveable { mutableStateOf(if (note.reminderTime != null) 2 else 0) }
+    var customDateMillis by rememberSaveable {
+        mutableStateOf(note.reminderTime ?: System.currentTimeMillis())
     }
+    var showEditTimePickerDialog by remember { mutableStateOf(false) }
+    var showEditDatePickerDialog by remember { mutableStateOf(false) }
 
     val calculatedReminderTimeMs: Long? = remember(
         hasNotification,
@@ -1119,7 +1296,7 @@ fun WidgetEditNoteReminderDialog(
         selectedHour,
         selectedMinute,
         selectedDateType,
-        customDateCalendar.timeInMillis
+        customDateMillis
     ) {
         if (!hasNotification) return@remember null
 
@@ -1127,21 +1304,15 @@ fun WidgetEditNoteReminderDialog(
             val mins = (minutesOffsetStr.trim().toIntOrNull() ?: 2).coerceAtLeast(1)
             System.currentTimeMillis() + (mins * 60 * 1000L)
         } else {
-            val cal = Calendar.getInstance().apply {
-                when (selectedDateType) {
-                    0 -> {}
-                    1 -> add(Calendar.DAY_OF_YEAR, 1)
-                    2 -> timeInMillis = customDateCalendar.timeInMillis
-                }
-                set(Calendar.HOUR_OF_DAY, selectedHour)
-                set(Calendar.MINUTE, selectedMinute)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }
-            if (selectedDateType == 0 && cal.timeInMillis <= System.currentTimeMillis()) {
-                cal.add(Calendar.DAY_OF_YEAR, 1)
-            }
-            cal.timeInMillis
+            val cal = Calendar.getInstance().apply { timeInMillis = customDateMillis }
+            QuickNoteAlarmHelper.computeSpecificReminderTimeMs(
+                selectedDateType = selectedDateType,
+                customYear = cal.get(Calendar.YEAR),
+                customMonth = cal.get(Calendar.MONTH),
+                customDayOfMonth = cal.get(Calendar.DAY_OF_MONTH),
+                selectedHour = selectedHour,
+                selectedMinute = selectedMinute
+            )
         }
     }
 
@@ -1291,15 +1462,7 @@ fun WidgetEditNoteReminderDialog(
                                     ) {
                                         Text("Chọn giờ:", fontSize = 12.sp)
                                         OutlinedButton(
-                                            onClick = {
-                                                TimePickerDialog(
-                                                    context,
-                                                    { _, h, m -> selectedHour = h; selectedMinute = m },
-                                                    selectedHour,
-                                                    selectedMinute,
-                                                    true
-                                                ).show()
-                                            }
+                                            onClick = { showEditTimePickerDialog = true }
                                         ) {
                                             Text(String.format(Locale.getDefault(), "%02d:%02d", selectedHour, selectedMinute), fontSize = 13.sp)
                                         }
@@ -1307,24 +1470,88 @@ fun WidgetEditNoteReminderDialog(
 
                                     Spacer(modifier = Modifier.height(6.dp))
 
+                                    val editCustomDateFmt = remember { SimpleDateFormat("dd/MM", Locale.getDefault()) }
                                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        listOf("Hôm nay", "Ngày mai", "Ngày khác").forEachIndexed { idx, title ->
-                                            FilterChip(
-                                                selected = selectedDateType == idx,
-                                                onClick = {
-                                                    selectedDateType = idx
-                                                    if (idx == 2) {
-                                                        val c = Calendar.getInstance()
-                                                        DatePickerDialog(
-                                                            context,
-                                                            { _, y, m, d -> customDateCalendar = Calendar.getInstance().apply { set(y, m, d) } },
-                                                            c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)
-                                                        ).show()
-                                                    }
-                                                },
-                                                label = { Text(title, fontSize = 10.sp) }
+                                        FilterChip(
+                                            selected = selectedDateType == 0,
+                                            onClick = { selectedDateType = 0 },
+                                            label = { Text("Hôm nay", fontSize = 10.sp) }
+                                        )
+                                        FilterChip(
+                                            selected = selectedDateType == 1,
+                                            onClick = { selectedDateType = 1 },
+                                            label = { Text("Ngày mai", fontSize = 10.sp) }
+                                        )
+                                        FilterChip(
+                                            selected = selectedDateType == 2,
+                                            onClick = {
+                                                selectedDateType = 2
+                                                showEditDatePickerDialog = true
+                                            },
+                                            label = {
+                                                Text(
+                                                    if (selectedDateType == 2) "Ngày ${editCustomDateFmt.format(Date(customDateMillis))}"
+                                                    else "Ngày khác",
+                                                    fontSize = 10.sp
+                                                )
+                                            }
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(8.dp))
+
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (hasLoudAlarm) Color(0xFF7F1D1D).copy(alpha = 0.45f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (hasLoudAlarm) Color(0xFFEF4444).copy(alpha = 0.7f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { hasLoudAlarm = !hasLoudAlarm }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (hasLoudAlarm) Icons.AutoMirrored.Filled.VolumeUp else Icons.Default.NotificationsNone,
+                                                contentDescription = null,
+                                                tint = if (hasLoudAlarm) Color(0xFFFCA5A5) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp)
                                             )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Column {
+                                                Text(
+                                                    text = if (hasLoudAlarm) "🔊 Bật chuông báo thức to" else "🔕 Thông báo tiêu chuẩn",
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 12.sp,
+                                                    color = if (hasLoudAlarm) Color(0xFFFCA5A5) else MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = if (hasLoudAlarm) "Kêu chuông lớn + rung (vuốt xóa thông báo để dừng)" else "Thông báo nhẹ mặc định",
+                                                    fontSize = 10.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
+                                        Switch(
+                                            checked = hasLoudAlarm,
+                                            onCheckedChange = { hasLoudAlarm = it },
+                                            colors = SwitchDefaults.colors(
+                                                checkedThumbColor = Color(0xFFEF4444),
+                                                checkedTrackColor = Color(0xFF7F1D1D)
+                                            )
+                                        )
                                     }
                                 }
 
@@ -1332,9 +1559,13 @@ fun WidgetEditNoteReminderDialog(
                                     Spacer(modifier = Modifier.height(6.dp))
                                     val sdf = SimpleDateFormat("HH:mm - dd/MM", Locale.getDefault())
                                     Text(
-                                        text = "⏰ Sẽ nhắc lúc: ${sdf.format(Date(timeMs))}",
+                                        text = if (hasLoudAlarm) {
+                                            "🔊 Chuông to sẽ báo lúc: ${sdf.format(Date(timeMs))}"
+                                        } else {
+                                            "⏰ Sẽ nhắc lúc: ${sdf.format(Date(timeMs))}"
+                                        },
                                         fontSize = 11.sp,
-                                        color = Color(0xFF2DD4BF),
+                                        color = if (hasLoudAlarm) Color(0xFFFCA5A5) else Color(0xFF2DD4BF),
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
@@ -1367,6 +1598,7 @@ fun WidgetEditNoteReminderDialog(
                                 updatedAt = System.currentTimeMillis(),
                                 hasNotification = valid,
                                 reminderTime = if (valid) calculatedReminderTimeMs else null,
+                                hasLoudAlarm = valid && hasLoudAlarm,
                                 isNotificationTriggered = false
                             )
                             onSave(updated)
@@ -1377,5 +1609,158 @@ fun WidgetEditNoteReminderDialog(
                 }
             }
         }
+    }
+
+    if (showEditTimePickerDialog) {
+        WidgetComposeTimePickerDialog(
+            initialHour = selectedHour,
+            initialMinute = selectedMinute,
+            onDismiss = { showEditTimePickerDialog = false },
+            onConfirm = { h, m ->
+                selectedHour = h
+                selectedMinute = m
+                showEditTimePickerDialog = false
+            }
+        )
+    }
+
+    if (showEditDatePickerDialog) {
+        WidgetComposeDatePickerDialog(
+            initialLocalMillis = customDateMillis,
+            onDismiss = { showEditDatePickerDialog = false },
+            onConfirm = { pickedLocalMillis ->
+                customDateMillis = pickedLocalMillis
+                showEditDatePickerDialog = false
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun WidgetComposeTimePickerDialog(
+    initialHour: Int,
+    initialMinute: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (hour: Int, minute: Int) -> Unit
+) {
+    val timePickerState = rememberTimePickerState(
+        initialHour = initialHour.coerceIn(0, 23),
+        initialMinute = initialMinute.coerceIn(0, 59),
+        is24Hour = true
+    )
+    var useKeyboardInput by remember { mutableStateOf(false) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Chọn giờ thông báo",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    IconButton(
+                        onClick = { useKeyboardInput = !useKeyboardInput }
+                    ) {
+                        Icon(
+                            imageVector = if (useKeyboardInput) Icons.Default.Schedule else Icons.Default.Keyboard,
+                            contentDescription = if (useKeyboardInput) "Dùng mặt đồng hồ" else "Nhập giờ bằng bàn phím",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                if (useKeyboardInput) {
+                    TimeInput(state = timePickerState)
+                } else {
+                    TimePicker(state = timePickerState)
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Hủy", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            onConfirm(timePickerState.hour, timePickerState.minute)
+                        }
+                    ) {
+                        Text("OK", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun WidgetComposeDatePickerDialog(
+    initialLocalMillis: Long,
+    onDismiss: () -> Unit,
+    onConfirm: (localMillis: Long) -> Unit
+) {
+    val initialUtcMillis = remember(initialLocalMillis) {
+        val localCal = Calendar.getInstance().apply { timeInMillis = initialLocalMillis }
+        Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            clear()
+            set(
+                localCal.get(Calendar.YEAR),
+                localCal.get(Calendar.MONTH),
+                localCal.get(Calendar.DAY_OF_MONTH)
+            )
+        }.timeInMillis
+    }
+    val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialUtcMillis)
+
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            Button(
+                onClick = {
+                    val selectedUtc = datePickerState.selectedDateMillis ?: initialUtcMillis
+                    val (y, m, d) = QuickNoteAlarmHelper.extractYmdFromUtcDatePickerMillis(selectedUtc)
+                    val localCal = Calendar.getInstance().apply {
+                        set(Calendar.YEAR, y)
+                        set(Calendar.MONTH, m)
+                        set(Calendar.DAY_OF_MONTH, d)
+                    }
+                    onConfirm(localCal.timeInMillis)
+                }
+            ) {
+                Text("OK", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Hủy", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    ) {
+        DatePicker(state = datePickerState)
     }
 }

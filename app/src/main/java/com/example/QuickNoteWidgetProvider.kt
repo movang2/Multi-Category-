@@ -117,10 +117,15 @@ class QuickNoteWidgetProvider : AppWidgetProvider() {
                     if (futureReminders.isNotEmpty()) {
                         val nextReminder = futureReminders.first()
                         val timeStr = timeFormat.format(Date(nextReminder.reminderTime ?: now))
-                        views.setTextViewText(R.id.widget_badge, "🔔 $timeStr")
+                        val iconBadge = if (nextReminder.hasLoudAlarm) "🔊" else "🔔"
+                        views.setTextViewText(R.id.widget_badge, "$iconBadge $timeStr")
                         views.setTextViewText(
                             R.id.widget_prompt,
-                            "⏰ Có lời nhắc lúc $timeStr • Chạm để mở"
+                            if (nextReminder.hasLoudAlarm) {
+                                "🔊 Có chuông báo to lúc $timeStr • Chạm để mở"
+                            } else {
+                                "⏰ Có lời nhắc lúc $timeStr • Chạm để mở"
+                            }
                         )
                     } else if (allNotes.isNotEmpty()) {
                         views.setTextViewText(R.id.widget_badge, "(${allNotes.size} ghi chú)")
@@ -139,7 +144,8 @@ class QuickNoteWidgetProvider : AppWidgetProvider() {
                     if (futureReminders.isNotEmpty()) {
                         val nextReminder = futureReminders.first()
                         val timeStr = timeFormat.format(Date(nextReminder.reminderTime ?: now))
-                        views.setTextViewText(R.id.widget_badge, "🔔 $timeStr")
+                        val iconBadge = if (nextReminder.hasLoudAlarm) "🔊" else "🔔"
+                        views.setTextViewText(R.id.widget_badge, "$iconBadge $timeStr")
                         views.setTextViewText(
                             R.id.widget_prompt,
                             "⏰ [Báo lúc $timeStr]: ${nextReminder.text.replace("\n", " ")}"

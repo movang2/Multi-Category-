@@ -445,17 +445,60 @@ object ShiftRotationManager {
 
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-        // Nhận diện loại ca hiện tại và loại ca đã xoay gần nhất để chống spam thông báo
-        val currentIdentity = matchedStation?.name?.trim()?.lowercase(Locale.getDefault()) ?: "nghỉ"
+        // 1. Xác định phân bổ ca của ngày hôm qua theo chu kỳ xoay ca
+        val yesterdayCal = (now.clone() as Calendar).apply {
+            add(Calendar.DAY_OF_YEAR, -1)
+        }
+        val yesterdayWeek = getWeekIndex(config.anchorMondayMillis, yesterdayCal.timeInMillis, config.cycleWeeks)
+        val yesterdayDayOfWeek = getDayOfWeek1To7(yesterdayCal)
+        val yesterdayAssignment = config.assignments.find { it.weekIndex == yesterdayWeek && it.dayOfWeek == yesterdayDayOfWeek }
+
+        fun normalizeShiftIdentity(stId: String?, stName: String): String {
+            val clean = stName.trim().lowercase(Locale.getDefault())
+            return when {
+                clean.isBlank() || clean.contains("nghỉ") || clean == "off" -> "nghỉ"
+                !stId.isNullOrBlank() -> "id:${stId.trim()}"
+                else -> "name:$clean"
+            }
+        }
+
+        val todayIdentity = normalizeShiftIdentity(
+            assignment.stationId ?: matchedStation?.id,
+            matchedStation?.name ?: assignment.targetStationName
+        )
+        val yesterdayIdentity = normalizeShiftIdentity(
+            yesterdayAssignment?.stationId,
+            yesterdayAssignment?.targetStationName ?: if (yesterdayDayOfWeek in 6..7) "nghỉ" else "ca ngày"
+        )
+
+        // So sánh: ca hôm nay có trùng loại ca với hôm qua theo lịch không?
+        val isSameAsYesterday = (todayIdentity == yesterdayIdentity)
         val lastIdentity = prefs.getString(KEY_LAST_ROTATED_IDENTITY, null)
-        val isShiftChanged = lastIdentity == null || lastIdentity != currentIdentity
+        val isSameAsLastRotated = lastIdentity != null && lastIdentity == todayIdentity
 
-        // Lưu danh tính ca hiện tại
-        prefs.edit().putString(KEY_LAST_ROTATED_IDENTITY, currentIdentity).apply()
+        // Nếu ca hôm nay giống hệt hôm qua theo lịch (VD: Thứ 3 giống Thứ 2, Thứ 4 giống Thứ 3)
+        // -> Chắc chắn KHÔNG PHẢI đổi loại ca (isShiftChanged = false)!
+        val isShiftChanged = if (isSameAsYesterday) {
+            false
+        } else {
+            lastIdentity == null || !isSameAsLastRotated
+        }
 
-        val shouldNotify = config.notifyOnSwitch && (!config.notifyOnlyOnShiftChange || isShiftChanged || forceImmediate)
+        // Chống lặp lại thông báo nhiều lần trong cùng 1 ngày
+        val todayDateStr = String.format(Locale.getDefault(), "%04d-%02d-%02d", now.get(Calendar.YEAR), now.get(Calendar.MONTH) + 1, now.get(Calendar.DAY_OF_MONTH))
+        val lastNotifiedDate = prefs.getString("last_shift_rotation_notified_date", null)
+        val alreadyNotifiedToday = (lastNotifiedDate == todayDateStr)
+
+        val shouldNotify = config.notifyOnSwitch &&
+            (!config.notifyOnlyOnShiftChange || isShiftChanged || forceImmediate) &&
+            (!alreadyNotifiedToday || forceImmediate)
 
         if (matchedStation != null) {
+            // Nếu ca được kích hoạt bởi chu kỳ xoay ca đang nằm trong kho ẩn, tự động đưa ra danh sách hoạt động
+            if (!matchedStation.isActive) {
+                db.shiftDao().insertStation(matchedStation.copy(isActive = true))
+            }
+
             // Kích hoạt ca làm việc này và hủy ca khác
             val oldStartedIds = prefs.getStringSet("started_station_ids", emptySet()) ?: emptySet()
 
@@ -473,6 +516,7 @@ object ShiftRotationManager {
                 .putBoolean("is_shift_started", true)
                 .putString("selected_station_id", matchedStation.id)
                 .putString("active_shift_time", "Chu kỳ xoay ca ($effectiveStartTime)")
+                .putString(KEY_LAST_ROTATED_IDENTITY, todayIdentity)
                 .apply()
 
             // Lên lịch các việc trong ca
@@ -485,13 +529,14 @@ object ShiftRotationManager {
             val msg = "Hôm nay là $dayName (Tuần ${currentWeek + 1}): Đã tự động kích hoạt ca '$cleanStationName' (Bắt đầu lúc $effectiveStartTime)"
 
             if (shouldNotify) {
+                prefs.edit().putString("last_shift_rotation_notified_date", todayDateStr).apply()
                 sendRotationNotification(
                     context,
                     title = "Chu kỳ ca: Bắt đầu ca hôm nay",
                     message = msg
                 )
             } else {
-                Log.d("ShiftRotationManager", "Cùng loại ca '$cleanStationName' với ngày trước. Đã im lặng làm mới tác vụ không gửi thông báo.")
+                Log.d("ShiftRotationManager", "Cùng loại ca '$cleanStationName' với hôm trước ($yesterdayIdentity). Đã tự động kích hoạt im lặng, không làm phiền.")
             }
 
             // Lên lịch cho ca tiếp theo
@@ -511,7 +556,10 @@ object ShiftRotationManager {
                 prefs.edit()
                     .putStringSet("started_station_ids", emptySet())
                     .putBoolean("is_shift_started", false)
+                    .putString(KEY_LAST_ROTATED_IDENTITY, todayIdentity)
                     .apply()
+            } else {
+                prefs.edit().putString(KEY_LAST_ROTATED_IDENTITY, todayIdentity).apply()
             }
 
             val isOff = assignment.stationId == null || assignment.targetStationName.trim().equals("nghỉ", ignoreCase = true)
@@ -519,13 +567,14 @@ object ShiftRotationManager {
             val msg = "Hôm nay là $dayName (Tuần ${currentWeek + 1}): ${if (isOff) "Nghỉ ngơi" else cleanTargetName.ifBlank { "Nghỉ ngơi" }}"
 
             if (shouldNotify) {
+                prefs.edit().putString("last_shift_rotation_notified_date", todayDateStr).apply()
                 sendRotationNotification(
                     context,
                     title = "Chu kỳ ca: Ngày nghỉ",
                     message = msg
                 )
             } else {
-                Log.d("ShiftRotationManager", "Cùng là ngày nghỉ với ngày trước. Đã im lặng không gửi thông báo trùng lặp.")
+                Log.d("ShiftRotationManager", "Cùng là ngày nghỉ với hôm trước ($yesterdayIdentity). Đã im lặng không gửi thông báo trùng lặp.")
             }
 
             scheduleNextRotationAlarm(context, config)
@@ -620,7 +669,8 @@ object ShiftRotationManager {
         }
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(NotificationLaunchRouter.EXTRA_TARGET_TYPE, NotificationLaunchRouter.TYPE_SHIFT_MANAGER)
         }
         val pendingIntent = PendingIntent.getActivity(
             context,

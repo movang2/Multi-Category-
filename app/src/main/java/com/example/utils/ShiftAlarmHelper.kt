@@ -35,9 +35,25 @@ object ShiftAlarmHelper {
             val now = System.currentTimeMillis()
             val diff = calendar.timeInMillis - now
 
+            val allowedDays = parseActiveDays(task.activeDaysOfWeek)
+
             if (forceTomorrow) {
                 calendar.add(java.util.Calendar.DAY_OF_YEAR, 1)
+                if (allowedDays.isNotEmpty()) {
+                    advanceCalendarToAllowedDay(calendar, allowedDays)
+                }
                 calendar.timeInMillis
+            } else if (allowedDays.isNotEmpty()) {
+                val isTodayAllowed = allowedDays.contains(calendarDayToIso(calendar.get(java.util.Calendar.DAY_OF_WEEK)))
+                if (isTodayAllowed && diff >= 2_000L) {
+                    calendar.timeInMillis
+                } else if (isTodayAllowed && diff >= -59_000L) {
+                    now + 1_500L
+                } else {
+                    calendar.add(java.util.Calendar.DAY_OF_YEAR, 1)
+                    advanceCalendarToAllowedDay(calendar, allowedDays)
+                    calendar.timeInMillis
+                }
             } else if (diff >= 2_000L) {
                 // Mốc giờ còn trong tương lai hôm nay (cách ít nhất 2 giây)
                 calendar.timeInMillis
@@ -79,6 +95,7 @@ object ShiftAlarmHelper {
                 putExtra("ACTION_TYPE", task.actionType)
                 putExtra("TARGET_PACKAGE_NAME", task.targetPackageName)
                 putExtra("TARGET_APP_NAME", task.targetAppName)
+                putExtra("ACTIVE_DAYS", task.activeDaysOfWeek)
                 putExtra(ReminderReceiver.IS_AUTOMATION_PRE_WARNING, true)
             }
             val prePendingIntent = PendingIntent.getBroadcast(
@@ -126,6 +143,7 @@ object ShiftAlarmHelper {
             putExtra("ACTION_TYPE", task.actionType)
             putExtra("TARGET_PACKAGE_NAME", task.targetPackageName)
             putExtra("TARGET_APP_NAME", task.targetAppName)
+            putExtra("ACTIVE_DAYS", task.activeDaysOfWeek)
             putExtra(ReminderReceiver.IS_AUTOMATION_PRE_WARNING, false)
         }
         val pendingIntent = PendingIntent.getBroadcast(
@@ -179,6 +197,9 @@ object ShiftAlarmHelper {
         // Hủy thông báo hiển thị trên thanh trạng thái (nếu đang hiện)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         nm?.cancel(task.id.hashCode())
+
+        // Dừng ngay chuông báo to nếu tác vụ này đang phát chuông
+        AlarmKlaxon.stopIfTracking(context.applicationContext, task.id.hashCode())
     }
 
     fun parseHourMinute(timeStr: String): Pair<Int, Int>? {
@@ -254,5 +275,67 @@ object ShiftAlarmHelper {
         }
 
         return results
+    }
+
+    fun calendarDayToIso(calendarDayOfWeek: Int): Int {
+        return when (calendarDayOfWeek) {
+            java.util.Calendar.MONDAY -> 1
+            java.util.Calendar.TUESDAY -> 2
+            java.util.Calendar.WEDNESDAY -> 3
+            java.util.Calendar.THURSDAY -> 4
+            java.util.Calendar.FRIDAY -> 5
+            java.util.Calendar.SATURDAY -> 6
+            java.util.Calendar.SUNDAY -> 7
+            else -> 1
+        }
+    }
+
+    fun parseActiveDays(activeDaysOfWeek: String): Set<Int> {
+        if (activeDaysOfWeek.isBlank()) return emptySet()
+        return activeDaysOfWeek.split(",")
+            .mapNotNull { it.trim().toIntOrNull() }
+            .filter { it in 1..7 }
+            .toSet()
+    }
+
+    fun formatActiveDays(days: Set<Int>): String {
+        val valid = days.filter { it in 1..7 }.toSet()
+        if (valid.isEmpty() || valid.size >= 7) return ""
+        return valid.sorted().joinToString(",")
+    }
+
+    fun dayShortLabel(isoDay: Int): String = when (isoDay) {
+        1 -> "T2"
+        2 -> "T3"
+        3 -> "T4"
+        4 -> "T5"
+        5 -> "T6"
+        6 -> "T7"
+        7 -> "CN"
+        else -> ""
+    }
+
+    fun formatActiveDaysLabel(activeDaysOfWeek: String): String {
+        val days = parseActiveDays(activeDaysOfWeek).sorted()
+        if (days.isEmpty()) return "Mỗi ngày"
+        if (days == listOf(1, 2, 3, 4, 5)) return "Chỉ T2 – T6"
+        if (days == listOf(6, 7)) return "Chỉ T7, CN"
+        return "Chỉ " + days.joinToString(", ") { dayShortLabel(it) }
+    }
+
+    fun isTaskAllowedOnDate(activeDaysOfWeek: String, timeMs: Long = System.currentTimeMillis()): Boolean {
+        val allowed = parseActiveDays(activeDaysOfWeek)
+        if (allowed.isEmpty()) return true
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = timeMs }
+        return allowed.contains(calendarDayToIso(cal.get(java.util.Calendar.DAY_OF_WEEK)))
+    }
+
+    private fun advanceCalendarToAllowedDay(calendar: java.util.Calendar, allowedDays: Set<Int>) {
+        if (allowedDays.isEmpty()) return
+        var guard = 0
+        while (!allowedDays.contains(calendarDayToIso(calendar.get(java.util.Calendar.DAY_OF_WEEK))) && guard < 7) {
+            calendar.add(java.util.Calendar.DAY_OF_YEAR, 1)
+            guard++
+        }
     }
 }

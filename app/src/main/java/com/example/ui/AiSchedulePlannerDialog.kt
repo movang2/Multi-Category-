@@ -245,7 +245,7 @@ fun AiSchedulePlannerDialog(
                                             modifier = Modifier.testTag("ai_planner_title")
                                         )
                                         Text(
-                                            text = if (selectedAiTab == 0) "Lập lịch tự động bằng AI trong app" else "Tạo prompt cho ChatGPT, Claude & dán JSON",
+                                            text = if (selectedAiTab == 0) "Lập lịch tự động bằng AI trong app" else "Tạo yêu cầu cho ChatGPT, Gemini & dán lịch",
                                             fontSize = 12.sp,
                                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
                                             maxLines = 1,
@@ -305,7 +305,7 @@ fun AiSchedulePlannerDialog(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Nhờ AI khác & Dán JSON", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        Text("Nhờ AI khác & Dán lịch", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                     }
                                 }
                             )
@@ -883,6 +883,7 @@ fun AiSchedulePlannerDialog(
 
     // Dialog to create a brand new Station from AI Plan
     planToCreateStation?.let { plan ->
+        var saveToHidden by remember { mutableStateOf(false) }
         var startImmediately by remember { mutableStateOf(true) }
         var alignStartToNow by remember { mutableStateOf(false) }
         AlertDialog(
@@ -908,18 +909,58 @@ fun AiSchedulePlannerDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { startImmediately = !startImmediately }
+                            .clickable {
+                                saveToHidden = !saveToHidden
+                                if (saveToHidden) {
+                                    startImmediately = false
+                                }
+                            }
+                            .padding(vertical = 4.dp)
+                            .testTag("ai_create_save_to_hidden_checkbox")
+                    ) {
+                        Checkbox(
+                            checked = saveToHidden,
+                            onCheckedChange = { checked ->
+                                saveToHidden = checked
+                                if (checked) {
+                                    startImmediately = false
+                                }
+                            }
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Column {
+                            Text(
+                                "📦 Lưu vào kho ca làm đã ẩn (chưa dùng ngay)",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                "Cất gọn trong danh sách Ca làm đã ẩn để kéo ra dùng sau",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !saveToHidden) { startImmediately = !startImmediately }
                             .padding(vertical = 4.dp)
                     ) {
                         Checkbox(
-                            checked = startImmediately,
+                            checked = startImmediately && !saveToHidden,
+                            enabled = !saveToHidden,
                             onCheckedChange = { startImmediately = it }
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            "Bắt đầu ca ngay và hẹn giờ chuông báo cho ${plan.steps.size} bước",
+                            text = if (saveToHidden) "Tắt bắt đầu ca ngay (đang chọn lưu kho ẩn)"
+                            else "Bắt đầu ca ngay và hẹn giờ chuông báo cho ${plan.steps.size} bước",
                             fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Medium,
+                            color = if (saveToHidden) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
                         )
                     }
 
@@ -949,15 +990,24 @@ fun AiSchedulePlannerDialog(
                         val name = newStationCustomName.ifBlank { plan.suggestedStationName }
                         val nowStr = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Calendar.getInstance().time)
                         val finalSteps = if (alignStartToNow) viewModel.shiftAiPlanSteps(plan.steps, nowStr) else plan.steps
+                        val effectiveStart = startImmediately && !saveToHidden
                         viewModel.createStationAndApplyAiSchedule(
                             context = context,
                             stationName = name,
                             stationIcon = plan.suggestedIcon,
                             steps = finalSteps,
-                            startShiftImmediately = startImmediately
+                            startShiftImmediately = effectiveStart,
+                            saveToHidden = saveToHidden
                         )
                         planToCreateStation = null
-                        if (startImmediately) {
+                        if (saveToHidden) {
+                            Toast.makeText(
+                                context,
+                                "Đã tạo '$name' (${finalSteps.size} bước) và lưu vào Kho ca làm đã ẩn!",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            onDismiss()
+                        } else if (effectiveStart) {
                             Toast.makeText(
                                 context,
                                 "Đã tạo vị trí '$name' và BẮT ĐẦU CA! Chuông nhắc nhở đã được kích hoạt.",
@@ -970,7 +1020,7 @@ fun AiSchedulePlannerDialog(
                         }
                     }
                 ) {
-                    Text("Tạo & Áp dụng")
+                    Text(if (saveToHidden) "Lưu vào kho ẩn" else "Tạo & Áp dụng")
                 }
             },
             dismissButton = {
@@ -1043,15 +1093,32 @@ fun AiSchedulePlannerDialog(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                                             Text(st.icon, fontSize = 18.sp)
                                             Spacer(modifier = Modifier.width(10.dp))
                                             Text(
                                                 text = st.name,
                                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                                 fontSize = 14.sp,
-                                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
+                                            if (!st.isActive) {
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = MaterialTheme.colorScheme.surfaceVariant
+                                                ) {
+                                                    Text(
+                                                        text = "Đang ẩn",
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
                                         }
                                         if (isSelected) {
                                             Icon(
@@ -2029,9 +2096,9 @@ fun ExternalAiPromptAndImportView(
     val clipboardManager = LocalClipboardManager.current
     val scrollState = rememberScrollState()
 
-    var topicInput by remember { mutableStateOf("lịch trình đi chơi 1 ngày ở Đà Nẵng") }
-    var startTimeInput by remember { mutableStateOf("07:30") }
-    var endTimeInput by remember { mutableStateOf("22:00") }
+    var topicInput by remember { mutableStateOf("") }
+    var startTimeInput by remember { mutableStateOf("") }
+    var endTimeInput by remember { mutableStateOf("") }
     var generatedPrompt by remember { mutableStateOf("") }
 
     Column(
@@ -2057,20 +2124,12 @@ fun ExternalAiPromptAndImportView(
                 SuggestionChip(
                     onClick = {
                         topicInput = sample
-                        if (sample.contains("kho cá", ignoreCase = true)) {
-                            startTimeInput = "10:30"
-                            endTimeInput = "12:00"
-                        } else if (sample.contains("ca làm", ignoreCase = true)) {
-                            startTimeInput = "08:00"
-                            endTimeInput = "16:30"
-                        } else {
-                            startTimeInput = "07:30"
-                            endTimeInput = "22:00"
-                        }
+                        startTimeInput = ""
+                        endTimeInput = ""
                         generatedPrompt = viewModel.generateExternalPrompt(
                             topic = topicInput,
-                            startTime = startTimeInput,
-                            endTime = endTimeInput
+                            startTime = "",
+                            endTime = ""
                         )
                     },
                     label = { Text(sample, fontSize = 12.sp) },
@@ -2108,13 +2167,13 @@ fun ExternalAiPromptAndImportView(
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
                         Text(
-                            text = "1. Tạo Prompt để nhờ AI khác",
+                            text = "1. Tạo yêu cầu để nhờ AI khác",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Nhập mục tiêu, app sẽ tạo văn bản kèm khối JSON chuẩn để bạn copy sang ChatGPT, Claude...",
+                            text = "Nhập nhu cầu của bạn, ứng dụng sẽ soạn sẵn đoạn yêu cầu dễ đọc để bạn gửi sang ChatGPT, Gemini, Claude...",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -2127,7 +2186,14 @@ fun ExternalAiPromptAndImportView(
                     value = topicInput,
                     onValueChange = { topicInput = it },
                     label = { Text("Nhu cầu lịch trình của bạn") },
-                    placeholder = { Text("Ví dụ: lịch trình đi chơi 1 ngày ở Đà Nẵng, kho cá...") },
+                    placeholder = { Text("Ví dụ: lịch trình đi chơi 1 ngày ở Đà Nẵng, kho cá từ 18h...") },
+                    trailingIcon = if (topicInput.isNotBlank()) {
+                        {
+                            IconButton(onClick = { topicInput = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "Xóa nội dung", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    } else null,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
                 )
@@ -2141,8 +2207,15 @@ fun ExternalAiPromptAndImportView(
                     OutlinedTextField(
                         value = startTimeInput,
                         onValueChange = { startTimeInput = it },
-                        label = { Text("Giờ bắt đầu") },
-                        placeholder = { Text("07:30") },
+                        label = { Text("Giờ bắt đầu (tùy chọn)", fontSize = 12.sp) },
+                        placeholder = { Text("Tự động (VD: 07:30)", fontSize = 12.sp) },
+                        trailingIcon = if (startTimeInput.isNotBlank()) {
+                            {
+                                IconButton(onClick = { startTimeInput = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Xóa giờ bắt đầu", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        } else null,
                         modifier = Modifier.weight(1f),
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp)
@@ -2150,8 +2223,15 @@ fun ExternalAiPromptAndImportView(
                     OutlinedTextField(
                         value = endTimeInput,
                         onValueChange = { endTimeInput = it },
-                        label = { Text("Giờ kết thúc") },
-                        placeholder = { Text("22:00") },
+                        label = { Text("Giờ kết thúc (tùy chọn)", fontSize = 12.sp) },
+                        placeholder = { Text("Tự động (VD: 22:00)", fontSize = 12.sp) },
+                        trailingIcon = if (endTimeInput.isNotBlank()) {
+                            {
+                                IconButton(onClick = { endTimeInput = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Xóa giờ kết thúc", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        } else null,
                         modifier = Modifier.weight(1f),
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp)
@@ -2169,28 +2249,28 @@ fun ExternalAiPromptAndImportView(
                         onClick = {
                             generatedPrompt = viewModel.generateExternalPrompt(
                                 topic = topicInput,
-                                startTime = startTimeInput.ifBlank { "07:30" },
-                                endTime = endTimeInput.ifBlank { "22:00" }
+                                startTime = startTimeInput.trim(),
+                                endTime = endTimeInput.trim()
                             )
                         },
                         shape = RoundedCornerShape(10.dp)
                     ) {
                         Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("⚡ Tạo Prompt ngay", fontWeight = FontWeight.Bold)
+                        Text("⚡ Tạo yêu cầu ngay", fontWeight = FontWeight.Bold)
                     }
 
                     if (generatedPrompt.isNotBlank()) {
                         FilledTonalButton(
                             onClick = {
                                 clipboardManager.setText(AnnotatedString(generatedPrompt))
-                                Toast.makeText(context, "Đã sao chép Prompt vào bộ nhớ tạm! Bạn có thể dán vào ChatGPT / Claude ngay.", Toast.LENGTH_LONG).show()
+                                Toast.makeText(context, "Đã sao chép nội dung yêu cầu! Bạn có thể dán sang ChatGPT / Gemini ngay.", Toast.LENGTH_LONG).show()
                             },
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("📋 Sao chép Prompt")
+                            Text("📋 Sao chép yêu cầu")
                         }
                     }
                 }
@@ -2211,7 +2291,7 @@ fun ExternalAiPromptAndImportView(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "📄 Văn bản Prompt hoàn chỉnh:",
+                                    text = "📄 Nội dung yêu cầu đã soạn sẵn:",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary
@@ -2219,7 +2299,7 @@ fun ExternalAiPromptAndImportView(
                                 TextButton(
                                     onClick = {
                                         clipboardManager.setText(AnnotatedString(generatedPrompt))
-                                        Toast.makeText(context, "Đã sao chép Prompt!", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, "Đã sao chép nội dung yêu cầu!", Toast.LENGTH_SHORT).show()
                                     },
                                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
@@ -2270,13 +2350,13 @@ fun ExternalAiPromptAndImportView(
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
                         Text(
-                            text = "2. Dán kết quả JSON từ AI khác vào đây",
+                            text = "2. Dán lịch trình từ AI khác vào đây",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Dán khối JSON (hoặc toàn bộ câu trả lời của AI khác) để tạo lịch trình ngay lập tức",
+                            text = "Dán câu trả lời bằng tiếng Việt của AI khác vào đây để tự động tạo lịch trình vào ứng dụng",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -2297,13 +2377,13 @@ fun ExternalAiPromptAndImportView(
                                 onErrorMessageChange(null)
                                 Toast.makeText(context, "Đã dán nội dung từ bộ nhớ tạm!", Toast.LENGTH_SHORT).show()
                             } else {
-                                Toast.makeText(context, "Bộ nhớ tạm (Clipboard) đang trống!", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Bộ nhớ tạm đang trống!", Toast.LENGTH_SHORT).show()
                             }
                         }
                     ) {
                         Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Dán từ bộ nhớ tạm (Paste)", fontSize = 12.sp)
+                        Text("Dán nhanh từ bộ nhớ tạm", fontSize = 12.sp)
                     }
                 }
 
@@ -2313,10 +2393,10 @@ fun ExternalAiPromptAndImportView(
                         onPasteJsonChange(it)
                         onErrorMessageChange(null)
                     },
-                    label = { Text("Dán văn bản hoặc mã JSON của AI vào đây") },
+                    label = { Text("Dán câu trả lời lịch trình của AI vào đây") },
                     placeholder = {
                         Text(
-                            "Ví dụ dán: {\n  \"scheduleTitle\": \"Lịch trình...\",\n  \"steps\": [...]\n}",
+                            "Ví dụ dán:\n=== LỊCH TRÌNH CỦA BẠN ===\nTên lịch trình: Đi chơi Đà Nẵng 1 ngày\n- 07:30 | Ăn sáng | Thưởng thức mì Quảng | Ưu tiên: Bình thường | Chuông: Thường",
                             fontSize = 12.sp
                         )
                     },
@@ -2355,7 +2435,7 @@ fun ExternalAiPromptAndImportView(
                 ) {
                     Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("🚀 Nhập lịch trình vào App ngay", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text("🚀 Tạo lịch trình vào App ngay", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 }
             }
         }

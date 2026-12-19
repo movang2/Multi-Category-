@@ -1,5 +1,6 @@
 package com.example.utils
 
+import android.app.NotificationManager
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -49,17 +50,32 @@ object AlarmKlaxon {
     @Volatile
     private var isAlarmActive: Boolean = false
 
+    @Volatile
+    private var currentNotificationId: Int? = null
+
     private var autoStopJob: Job? = null
+    private var notificationWatcherJob: Job? = null
     private var audioFocusRequest: AudioFocusRequest? = null
 
     fun isPlaying(): Boolean = isAlarmActive
 
+    fun stopIfTracking(context: Context, notificationId: Int) {
+        if (isAlarmActive && (currentNotificationId == null || currentNotificationId == notificationId)) {
+            stop(context)
+        }
+    }
+
     @Synchronized
-    fun start(context: Context, customSoundUri: Uri? = null) {
+    fun start(
+        context: Context,
+        customSoundUri: Uri? = null,
+        trackedNotificationId: Int? = null
+    ) {
         val appContext = context.applicationContext
         stop(appContext)
 
         isAlarmActive = true
+        currentNotificationId = trackedNotificationId
 
         // 1. Giữ CPU hoạt động trong lúc phát chuông để không bị ngắt quãng khi màn hình tắt
         try {
@@ -119,7 +135,39 @@ object AlarmKlaxon {
             }
         }
 
-        // 5. Tự động dừng chuông sau 45 giây để tránh làm phiền nếu bỏ quên điện thoại
+        // 5. Theo dõi thông báo trên thanh trạng thái: nếu người dùng vuốt bỏ / xóa thông báo thì tắt chuông ngay
+        notificationWatcherJob?.cancel()
+        if (trackedNotificationId != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            notificationWatcherJob = CoroutineScope(Dispatchers.Default).launch {
+                var seenNotification = false
+                val startWaitAt = System.currentTimeMillis()
+                delay(120L)
+                while (isAlarmActive && currentNotificationId == trackedNotificationId) {
+                    try {
+                        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                        if (nm != null) {
+                            val isActive = nm.activeNotifications.any { it.id == trackedNotificationId }
+                            if (isActive) {
+                                seenNotification = true
+                            } else if (seenNotification) {
+                                stop(appContext)
+                                break
+                            } else if (System.currentTimeMillis() - startWaitAt > 1_500L) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && nm.areNotificationsEnabled()) {
+                                    stop(appContext)
+                                }
+                                break
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Error watching active notification", e)
+                    }
+                    delay(250L)
+                }
+            }
+        }
+
+        // 6. Tự động dừng chuông sau 45 giây để tránh làm phiền nếu bỏ quên điện thoại
         autoStopJob?.cancel()
         autoStopJob = CoroutineScope(Dispatchers.Default).launch {
             delay(TIMEOUT_MILLIS)
@@ -249,8 +297,11 @@ object AlarmKlaxon {
     @Synchronized
     fun stop(context: Context? = null) {
         isAlarmActive = false
+        currentNotificationId = null
         autoStopJob?.cancel()
         autoStopJob = null
+        notificationWatcherJob?.cancel()
+        notificationWatcherJob = null
 
         // 1. Dừng MediaPlayer
         try {

@@ -28,7 +28,9 @@ data class ImportedZipData(
     val shiftTasks: List<ShiftTask> = emptyList(),
     val shiftHandovers: List<ShiftHandover> = emptyList(),
     val roadmaps: List<Roadmap> = emptyList(),
-    val roadmapTasks: List<RoadmapTask> = emptyList()
+    val roadmapTasks: List<RoadmapTask> = emptyList(),
+    val shiftRotationConfigJson: String? = null,
+    val activeShiftStateJson: String? = null
 )
 
 object StorageUtils {
@@ -229,6 +231,7 @@ object StorageUtils {
                     put("hasNotification", qn.hasNotification)
                     put("reminderTime", qn.reminderTime ?: JSONObject.NULL)
                     put("isNotificationTriggered", qn.isNotificationTriggered)
+                    put("hasLoudAlarm", qn.hasLoudAlarm)
                 }
                 quickNotesArray.put(qnJson)
             }
@@ -266,6 +269,7 @@ object StorageUtils {
                     put("actionType", task.actionType)
                     put("targetPackageName", task.targetPackageName)
                     put("targetAppName", task.targetAppName)
+                    put("activeDaysOfWeek", task.activeDaysOfWeek)
                 }
                 tasksArray.put(tJson)
             }
@@ -323,6 +327,26 @@ object StorageUtils {
                 roadmapTasksArray.put(rtJson)
             }
             root.put("roadmapTasks", roadmapTasksArray)
+
+            // Pack Shift Rotation Configuration & Active Shift State
+            val prefs = context.getSharedPreferences("notes_app_prefs", Context.MODE_PRIVATE)
+            val rotationConfigJsonStr = prefs.getString("shift_rotation_config_json", null)
+            if (!rotationConfigJsonStr.isNullOrBlank()) {
+                try {
+                    root.put("shiftRotationConfig", JSONObject(rotationConfigJsonStr))
+                } catch (e: Exception) {
+                    root.put("shiftRotationConfigString", rotationConfigJsonStr)
+                }
+            }
+
+            val activeShiftObj = JSONObject().apply {
+                put("is_shift_started", prefs.getBoolean("is_shift_started", false))
+                put("selected_station_id", prefs.getString("selected_station_id", ""))
+                put("active_shift_time", prefs.getString("active_shift_time", ""))
+                val startedIds = prefs.getStringSet("started_station_ids", emptySet()) ?: emptySet()
+                put("started_station_ids", JSONArray(startedIds))
+            }
+            root.put("activeShiftState", activeShiftObj)
             
             // 2. Write backup.json entry
             val backupJsonBytes = root.toString(2).toByteArray(Charsets.UTF_8)
@@ -330,6 +354,15 @@ object StorageUtils {
             zipOut.putNextEntry(jsonEntry)
             zipOut.write(backupJsonBytes)
             zipOut.closeEntry()
+
+            // Write shift_rotation_config.json entry for explicit file backup
+            if (!rotationConfigJsonStr.isNullOrBlank()) {
+                val rotBytes = rotationConfigJsonStr.toByteArray(Charsets.UTF_8)
+                val rotEntry = java.util.zip.ZipEntry("shift_rotation_config.json")
+                zipOut.putNextEntry(rotEntry)
+                zipOut.write(rotBytes)
+                zipOut.closeEntry()
+            }
             
             // 3. Write individual file entries
             filesToPack.distinct().forEach { parentPath ->
@@ -367,10 +400,13 @@ object StorageUtils {
             
             var entry: java.util.zip.ZipEntry? = zipIn.nextEntry
             var backupJsonString: String? = null
+            var shiftRotationConfigEntry: String? = null
             
             while (entry != null) {
                 if (entry.name == "backup.json") {
                     backupJsonString = zipIn.bufferedReader(Charsets.UTF_8).readText()
+                } else if (entry.name == "shift_rotation_config.json") {
+                    shiftRotationConfigEntry = zipIn.bufferedReader(Charsets.UTF_8).readText()
                 } else {
                     val destFile = File(context.filesDir, entry.name)
                     java.io.FileOutputStream(destFile).use { fOut ->
@@ -467,7 +503,8 @@ object StorageUtils {
                             updatedAt = qObj.optLong("updatedAt", System.currentTimeMillis()),
                             hasNotification = qObj.optBoolean("hasNotification", false),
                             reminderTime = remTime,
-                            isNotificationTriggered = qObj.optBoolean("isNotificationTriggered", false)
+                            isNotificationTriggered = qObj.optBoolean("isNotificationTriggered", false),
+                            hasLoudAlarm = qObj.optBoolean("hasLoudAlarm", false)
                         )
                     )
                 }
@@ -511,7 +548,8 @@ object StorageUtils {
                             isHidden = tObj.optBoolean("isHidden", false),
                             actionType = tObj.optString("actionType", ""),
                             targetPackageName = tObj.optString("targetPackageName", ""),
-                            targetAppName = tObj.optString("targetAppName", "")
+                            targetAppName = tObj.optString("targetAppName", ""),
+                            activeDaysOfWeek = tObj.optString("activeDaysOfWeek", "")
                         )
                     )
                 }
@@ -581,6 +619,15 @@ object StorageUtils {
                 }
             }
 
+            val shiftRotationConfigJson = shiftRotationConfigEntry
+                ?: if (root.has("shiftRotationConfig")) {
+                    root.optJSONObject("shiftRotationConfig")?.toString()
+                } else {
+                    root.optString("shiftRotationConfigString").takeIf { it.isNotBlank() }
+                }
+
+            val activeShiftStateJson = root.optJSONObject("activeShiftState")?.toString()
+
             ImportedZipData(
                 categories = categories,
                 notes = notes,
@@ -589,7 +636,9 @@ object StorageUtils {
                 shiftTasks = shiftTasks,
                 shiftHandovers = shiftHandovers,
                 roadmaps = roadmaps,
-                roadmapTasks = roadmapTasks
+                roadmapTasks = roadmapTasks,
+                shiftRotationConfigJson = shiftRotationConfigJson,
+                activeShiftStateJson = activeShiftStateJson
             )
         } catch (e: Exception) {
             e.printStackTrace()

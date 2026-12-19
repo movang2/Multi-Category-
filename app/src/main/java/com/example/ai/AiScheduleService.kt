@@ -952,16 +952,23 @@ class AiScheduleService {
     }
 
     /**
-     * Sinh đoạn văn bản Prompt hoàn chỉnh để người dùng copy đi nhờ AI khác (ChatGPT, Claude, DeepSeek...)
-     * trả về đúng khối JSON để dán lại vào app.
+     * Sinh đoạn văn bản yêu cầu hoàn chỉnh bằng tiếng Việt dễ đọc để người dùng sao chép
+     * sang AI ngoài (ChatGPT, Gemini, Claude...) và dán lại câu trả lời vào app.
      */
     fun generateExternalPrompt(
         topic: String,
-        startTime: String = "07:30",
-        endTime: String = "22:00"
+        startTime: String = "",
+        endTime: String = ""
     ): String {
-        val cleanTopic = topic.trim().ifBlank { "lịch trình đi chơi 1 ngày ở Đà Nẵng" }
+        val cleanTopic = topic.trim().ifBlank { "lịch trình công việc phù hợp" }
         val lower = cleanTopic.lowercase()
+        val cleanStart = startTime.trim()
+        val cleanEnd = endTime.trim()
+
+        val timeConstraints = buildString {
+            if (cleanStart.isNotBlank()) appendLine("Thời gian bắt đầu: $cleanStart")
+            if (cleanEnd.isNotBlank()) appendLine("Thời gian kết thúc dự kiến: $cleanEnd")
+        }.trim()
 
         val activitiesList = when {
             lower.contains("đà nẵng") || lower.contains("du lịch") || lower.contains("đi chơi") || lower.contains("nghỉ mát") || lower.contains("tham quan") -> """
@@ -997,11 +1004,13 @@ Tôi muốn lịch trình có:
 Tôi muốn lịch trình có:
 - Chia nhỏ thành các bước rõ ràng từ đầu đến cuối
 - Có thời gian nghỉ ngơi hoặc giãn cách hợp lý
-- Các mốc giờ phù hợp từ khi bắt đầu đến khi kết thúc
+- Các mốc giờ phù hợp với nội dung và thời gian tôi đã nêu
             """.trimIndent()
         }
 
         val isCooking = lower.contains("kho cá") || lower.contains("nấu") || lower.contains("bếp") || lower.contains("cháy")
+        val defaultBell = if (isCooking) "To" else "Thường"
+        val sampleTime = cleanStart.ifBlank { "08:00" }
 
         val promptLead = if (cleanTopic.startsWith("lập lịch", ignoreCase = true) || cleanTopic.startsWith("hãy", ignoreCase = true)) {
             cleanTopic
@@ -1009,78 +1018,76 @@ Tôi muốn lịch trình có:
             "lập $cleanTopic"
         }
 
+        val timeInstruction = if (timeConstraints.isNotBlank()) {
+            "$timeConstraints\n\nHãy tự sắp xếp các mốc giờ hợp lý trong khung thời gian trên và tránh xếp lịch quá sát nhau."
+        } else {
+            "Hãy tự đọc thời gian trong yêu cầu của tôi (nếu có) và tự sắp xếp các mốc giờ thực tế, hợp lý nhất, tránh xếp lịch quá sát nhau."
+        }
+
         return """
 Hãy giúp tôi $promptLead.
 
-Thời gian bắt đầu: $startTime
-Thời gian kết thúc dự kiến: $endTime
-
 $activitiesList
 
-Hãy tự sắp xếp thời gian hợp lý và tránh xếp lịch quá sát nhau.
+$timeInstruction
 
-Sau khi lập lịch, BẮT BUỘC trả về một khối JSON để tôi có thể copy toàn bộ và dán trực tiếp vào một ứng dụng Android để tạo lịch trình.
+Sau khi lập lịch, hãy trình bày câu trả lời hoàn toàn bằng TIẾNG VIỆT BÌNH THƯỜNG, sạch sẽ, dễ đọc theo đúng mẫu dưới đây để tôi sao chép dán thẳng vào ứng dụng:
 
-Không thay đổi cấu trúc JSON sau:
+=== LỊCH TRÌNH CỦA BẠN ===
+Tên lịch trình: [Viết tên lịch trình ngắn gọn]
+Tên nhóm/ca: [Viết tên ngắn gọn cho lịch hoặc ca làm]
+Biểu tượng: [Chỉ 1 biểu tượng cảm xúc phù hợp, ví dụ 📅 hoặc 🏭]
 
-```json
-{
-  "scheduleTitle": "Tiêu đề lịch trình",
-  "suggestedStationName": "Tên ngắn gọn cho lịch trình",
-  "suggestedIcon": "1 emoji phù hợp",
-  "steps": [
-    {
-      "timeScheduled": "HH:mm",
-      "title": "Tên công việc/hoạt động",
-      "instruction": "Mô tả chi tiết cần làm",
-      "priority": "Bình thường",
-      "hasLoudAlarm": ${if (isCooking) "true" else "false"},
-      "actionType": "",
-      "targetPackageName": "",
-      "targetAppName": ""
-    }
-  ]
-}
-```
+Danh sách công việc:
+- $sampleTime | Tên công việc đầu tiên | Hướng dẫn chi tiết cần làm | Ưu tiên: Bình thường | Chuông: $defaultBell
+- 09:30 | Tên công việc tiếp theo | Hướng dẫn chi tiết cần làm | Ưu tiên: Cao | Chuông: $defaultBell
 
-Quy tắc bắt buộc:
-
-1. "timeScheduled" phải là giờ 24h dạng HH:mm.
-2. Các bước phải được sắp xếp theo thứ tự thời gian tăng dần.
-3. "priority" chỉ được dùng một trong: "Cao", "Bình thường", "Thấp".
-4. "actionType": Để trống "" nếu là nhắc việc thông thường, hoặc một trong: "OPEN_APP" (cần điền targetPackageName và targetAppName), "LOCK_SCREEN" (khóa máy đi ngủ), "SILENT_MODE" (im lặng), "VIBRATE_MODE" (rung), "NORMAL_SOUND" (bật chuông), "BLUETOOTH_ON", "BLUETOOTH_OFF", "WIFI_PANEL", "MOBILE_DATA_PANEL".
-4. "hasLoudAlarm":
-   - true nếu là việc cần chuông lớn để tránh bỏ lỡ hoặc cần chú ý ngay.
-   - false đối với lịch đi chơi, tham quan, ăn uống và các hoạt động thông thường.
-5. "suggestedStationName" phải ngắn gọn.
-6. "suggestedIcon" chỉ chứa một emoji.
-7. Không được thêm trường dữ liệu mới.
-8. Không được đổi tên các trường.
-9. JSON phải hợp lệ, không có dấu phẩy thừa.
-10. Sau khi đã lập lịch, hãy đặt JSON trong đúng một khối ```json ... ```.
-11. Phần JSON phải chứa đầy đủ tất cả các bước trong lịch trình.
-12. Không đưa bình luận hoặc giải thích bên trong JSON.
-
-Tôi muốn có thể copy nguyên khối JSON và dán trực tiếp vào app mà không cần chỉnh sửa.
+Quy tắc trình bày bắt buộc:
+1. CHỈ trả lời đúng phần mẫu từ "=== LỊCH TRÌNH CỦA BẠN ===" đến dòng công việc cuối cùng để tôi sao chép ngay. TUYỆT ĐỐI KHÔNG viết lời chào mở đầu, KHÔNG thêm mục "Lưu ý:", "Ghi chú:", "Mẹo:", "Bản đồ", nguồn tham khảo hay bất kỳ giải thích nào ở cuối câu trả lời.
+2. Trình bày toàn bộ bằng tiếng Việt dễ hiểu, KHÔNG dùng mã lập trình hay ký hiệu ngoặc nhọn.
+3. Mỗi công việc nằm trên 1 dòng bắt đầu bằng dấu "-", các phần ngăn cách bằng dấu "|".
+4. Giờ bắt đầu mỗi việc dùng định dạng 24 giờ (ví dụ 08:00, 14:15) và sắp xếp theo thứ tự thực hiện.
+5. Mức ưu tiên chỉ ghi 1 trong 3 mức: Cao, Bình thường, Thấp.
+6. Mục Chuông chỉ ghi "To" (nếu là việc quan trọng dễ quên/nguy hiểm như nấu nướng, kho cá, uống thuốc, trực máy quan trọng) hoặc "Thường" (cho các hoạt động bình thường).
+7. Nếu có thao tác tự động trên điện thoại (như mở ứng dụng, khóa màn hình đi ngủ, im lặng, bật rung, bật chuông, bật Bluetooth, tắt Bluetooth...), hãy ghi thêm ở cuối dòng "| Tự động: Mở app [Tên app]" hoặc "| Tự động: Đi ngủ" / "Im lặng" / "Bật rung" / "Bật chuông". Nếu không có thì không cần ghi mục này.
         """.trimIndent()
     }
 
+    private fun stripMarkdownDecoration(input: String): String {
+        return input
+            .replace("**", "")
+            .replace("__", "")
+            .replace("`", "")
+            .trim()
+    }
+
+    private fun normalizeIconCandidate(raw: String, fallback: String): String {
+        val cleaned = stripMarkdownDecoration(raw)
+            .removePrefix("[")
+            .removeSuffix("]")
+            .trim()
+        if (cleaned.isBlank()) return fallback
+        val firstToken = cleaned.split(" ", "\t").firstOrNull { it.isNotBlank() } ?: return fallback
+        return if (firstToken.length <= 6) firstToken else fallback
+    }
+
     /**
-     * Bóc tách câu trả lời từ AI khác hoặc khối JSON dán vào ứng dụng.
+     * Bóc tách câu trả lời tiếng Việt (hoặc dữ liệu JSON cũ) từ AI khác dán vào ứng dụng.
      */
     fun parseExternalSchedule(rawInput: String): Pair<AiSchedulePlan?, String?> {
         val rawText = rawInput.trim()
         if (rawText.isBlank()) {
-            return Pair(null, "Nội dung dán vào đang trống. Vui lòng dán câu trả lời hoặc khối JSON từ AI khác.")
+            return Pair(null, "Nội dung dán vào đang trống. Vui lòng dán câu trả lời lịch trình từ AI khác.")
         }
 
+        // 1. Vẫn hỗ trợ tương thích ngược nếu người dùng dán khối JSON cũ
         try {
             var jsonString: String? = null
             val jsonBlockRegex = "```(?:json)?\\s*([\\s\\S]*?)\\s*```".toRegex()
             val match = jsonBlockRegex.find(rawText)
             if (match != null) {
                 jsonString = match.groupValues[1].trim()
-            } else if (rawText.contains("{") && rawText.contains("}")) {
+            } else if (rawText.contains("{") && rawText.contains("}") && rawText.contains("\"steps\"")) {
                 val start = rawText.indexOf("{")
                 val end = rawText.lastIndexOf("}")
                 if (start in 0 until end) {
@@ -1088,97 +1095,260 @@ Tôi muốn có thể copy nguyên khối JSON và dán trực tiếp vào app m
                 }
             }
 
-            if (jsonString.isNullOrBlank()) {
-                val fallbackPlan = parsePlainTextSchedule(rawText)
-                if (fallbackPlan != null && fallbackPlan.steps.isNotEmpty()) {
-                    return Pair(fallbackPlan, null)
+            if (!jsonString.isNullOrBlank() && jsonString.contains("{") && jsonString.contains("\"steps\"")) {
+                val planJson = JSONObject(jsonString)
+                val title = planJson.optString("scheduleTitle", "Lịch trình từ AI ngoài")
+                val suggestedStation = planJson.optString("suggestedStationName", "Lịch trình AI")
+                val suggestedIcon = planJson.optString("suggestedIcon", "📅")
+                val stepsArray = planJson.optJSONArray("steps")
+
+                if (stepsArray != null && stepsArray.length() > 0) {
+                    val stepsList = mutableListOf<AiScheduleStep>()
+                    for (i in 0 until stepsArray.length()) {
+                        val sObj = stepsArray.optJSONObject(i) ?: continue
+                        val rawTime = sObj.optString("timeScheduled", "08:00")
+                        val stepTitle = sObj.optString("title", "Bước ${i + 1}")
+                        val instr = sObj.optString("instruction", "")
+                        val priority = sObj.optString("priority", "Bình thường")
+                        val hasLoudAlarm = sObj.optBoolean("hasLoudAlarm", false)
+                        val rawAction = sObj.optString("actionType", "")
+                        val rawPkg = sObj.optString("targetPackageName", "")
+                        val rawApp = sObj.optString("targetAppName", "")
+                        val (effAction, effPkg, effApp) = if (rawAction.isNotBlank() && rawAction != "NONE") {
+                            Triple(rawAction, rawPkg, rawApp)
+                        } else {
+                            detectAutomationAction(stepTitle, instr, "")
+                        }
+
+                        stepsList.add(
+                            AiScheduleStep(
+                                timeScheduled = normalizeTime(rawTime),
+                                title = stepTitle,
+                                instruction = instr,
+                                priority = priority,
+                                hasLoudAlarm = hasLoudAlarm,
+                                actionType = effAction,
+                                targetPackageName = effPkg,
+                                targetAppName = effApp
+                            )
+                        )
+                    }
+                    if (stepsList.isNotEmpty()) {
+                        return Pair(
+                            AiSchedulePlan(
+                                title = title,
+                                suggestedStationName = suggestedStation,
+                                suggestedIcon = suggestedIcon.ifBlank { "📅" },
+                                steps = stepsList
+                            ),
+                            null
+                        )
+                    }
                 }
-                return Pair(null, "Không tìm thấy khối JSON hợp lệ. Vui lòng đảm bảo nội dung chứa khối { \"scheduleTitle\": ... } hoặc đặt trong ```json ... ```")
             }
-
-            val planJson = JSONObject(jsonString)
-            val title = planJson.optString("scheduleTitle", "Lịch trình từ AI ngoài")
-            val suggestedStation = planJson.optString("suggestedStationName", "Lịch trình AI")
-            val suggestedIcon = planJson.optString("suggestedIcon", "📅")
-            val stepsArray = planJson.optJSONArray("steps")
-
-            if (stepsArray == null || stepsArray.length() == 0) {
-                return Pair(null, "Khối JSON không chứa danh sách các bước ('steps').")
-            }
-
-            val stepsList = mutableListOf<AiScheduleStep>()
-            for (i in 0 until stepsArray.length()) {
-                val sObj = stepsArray.optJSONObject(i) ?: continue
-                val rawTime = sObj.optString("timeScheduled", "08:00")
-                val stepTitle = sObj.optString("title", "Bước ${i + 1}")
-                val instr = sObj.optString("instruction", "")
-                val priority = sObj.optString("priority", "Bình thường")
-                val hasLoudAlarm = sObj.optBoolean("hasLoudAlarm", false)
-                val rawAction = sObj.optString("actionType", "")
-                val rawPkg = sObj.optString("targetPackageName", "")
-                val rawApp = sObj.optString("targetAppName", "")
-                val (effAction, effPkg, effApp) = if (rawAction.isNotBlank() && rawAction != "NONE") {
-                    Triple(rawAction, rawPkg, rawApp)
-                } else {
-                    detectAutomationAction(stepTitle, instr, rawText)
-                }
-
-                stepsList.add(
-                    AiScheduleStep(
-                        timeScheduled = normalizeTime(rawTime),
-                        title = stepTitle,
-                        instruction = instr,
-                        priority = priority,
-                        hasLoudAlarm = hasLoudAlarm,
-                        actionType = effAction,
-                        targetPackageName = effPkg,
-                        targetAppName = effApp
-                    )
-                )
-            }
-
-            if (stepsList.isEmpty()) {
-                return Pair(null, "Không có bước công việc nào hợp lệ trong khối JSON.")
-            }
-
-            val plan = AiSchedulePlan(
-                title = title,
-                suggestedStationName = suggestedStation,
-                suggestedIcon = suggestedIcon.ifBlank { "📅" },
-                steps = stepsList
-            )
-            return Pair(plan, null)
-
         } catch (e: Exception) {
-            Log.e("AiScheduleService", "Error parsing external JSON: ${e.message}", e)
-            return Pair(null, "Lỗi phân tích JSON: ${e.localizedMessage ?: "Cấu trúc không hợp lệ"}")
+            Log.d("AiScheduleService", "Not legacy JSON or malformed JSON, trying Vietnamese text parser: ${e.message}")
         }
+
+        // 2. Phân tích văn bản tiếng Việt chuẩn (nhân văn, dễ đọc) hoặc văn bản tự do
+        val vietnamesePlan = parseVietnameseScheduleText(rawText)
+        if (vietnamesePlan != null && vietnamesePlan.steps.isNotEmpty()) {
+            return Pair(vietnamesePlan, null)
+        }
+
+        val fallbackPlan = parsePlainTextSchedule(rawText)
+        if (fallbackPlan != null && fallbackPlan.steps.isNotEmpty()) {
+            return Pair(fallbackPlan, null)
+        }
+
+        return Pair(
+            null,
+            "Chưa nhận diện được các mốc giờ công việc trong nội dung vừa dán. Hãy đảm bảo mỗi việc có ghi giờ (ví dụ: - 07:30 | Tên việc | Chi tiết) hoặc bấm 'Tạo yêu cầu ngay' để gửi cho AI ngoài."
+        )
+    }
+
+    private fun parseVietnameseScheduleText(rawText: String): AiSchedulePlan? {
+        var title = ""
+        var stationName = ""
+        var icon = "📅"
+        val steps = mutableListOf<AiScheduleStep>()
+
+        val timeRegex = """(?:^|[\s\[\(])([0-2]?\d[:h][0-5]\d|[0-2]?\d\s*giờ(?:\s*[0-5]?\d)?)\b""".toRegex(RegexOption.IGNORE_CASE)
+        val lines = rawText.lines()
+
+        for (rawLine in lines) {
+            val cleanLine = stripMarkdownDecoration(rawLine)
+            if (cleanLine.isBlank()) continue
+            val lowerLine = cleanLine.lowercase(Locale.getDefault())
+
+            // Dừng đọc nếu gặp phần lưu ý / bản đồ / nguồn tham khảo thừa ở cuối sau khi đã đọc xong các bước
+            if (steps.isNotEmpty() && isTrailingAiNoteLine(lowerLine)) {
+                break
+            }
+
+            // Bỏ qua dòng tiêu đề phần hoặc ghi chú quy tắc
+            if (lowerLine.startsWith("===") || lowerLine.startsWith("danh sách công việc") || lowerLine.startsWith("quy tắc")) {
+                continue
+            }
+
+            // Bóc tách tiêu đề & thông tin đầu bảng
+            when {
+                lowerLine.startsWith("tên lịch trình:") || lowerLine.startsWith("tiêu đề:") -> {
+                    val v = cleanLine.substringAfter(":").trim()
+                    if (v.isNotBlank() && !v.startsWith("[")) title = v
+                    continue
+                }
+                lowerLine.startsWith("tên nhóm/ca:") || lowerLine.startsWith("tên nhóm:") ||
+                    lowerLine.startsWith("tên ca:") || lowerLine.startsWith("vị trí:") -> {
+                    val v = cleanLine.substringAfter(":").trim()
+                    if (v.isNotBlank() && !v.startsWith("[")) stationName = v
+                    continue
+                }
+                lowerLine.startsWith("biểu tượng:") || lowerLine.startsWith("icon:") -> {
+                    val v = cleanLine.substringAfter(":").trim()
+                    icon = normalizeIconCandidate(v, icon)
+                    continue
+                }
+            }
+
+            // Xử lý dòng có dấu ngăn cách "|"
+            if (cleanLine.contains("|")) {
+                val segments = cleanLine.split("|").map { it.trim() }.filter { it.isNotBlank() }
+                val firstSeg = segments.firstOrNull()?.trimStart('-', '•', '*', ' ')?.trim() ?: ""
+                val timeMatch = timeRegex.find(firstSeg)
+                if (timeMatch != null) {
+                    val timeStr = normalizeVietnameseTimeMatch(timeMatch.groupValues[1])
+                    var stepTitle = ""
+                    val instructionParts = mutableListOf<String>()
+                    var priority = "Bình thường"
+                    var hasLoudAlarm: Boolean? = null
+                    var explicitActionText = ""
+
+                    // Nếu segment đầu còn chứa tên việc ngay sau giờ (VD: "07:30 - Ăn sáng")
+                    val leftoverFirst = firstSeg
+                        .replace(timeMatch.value, "")
+                        .replace("""^\s*[-–~:]\s*[0-2]?\d[:h][0-5]\d""".toRegex(), "")
+                        .trim(' ', '-', '–', ':', ']', '[', ')', '(')
+                    if (leftoverFirst.isNotBlank()) {
+                        stepTitle = leftoverFirst
+                    }
+
+                    for (idx in 1 until segments.size) {
+                        val seg = segments[idx]
+                        val segLower = seg.lowercase(Locale.getDefault())
+                        when {
+                            segLower.startsWith("ưu tiên:") || segLower.startsWith("mức ưu tiên:") -> {
+                                val pVal = seg.substringAfter(":").trim().lowercase(Locale.getDefault())
+                                priority = when {
+                                    pVal.contains("cao") -> "Cao"
+                                    pVal.contains("thấp") -> "Thấp"
+                                    else -> "Bình thường"
+                                }
+                            }
+                            segLower.startsWith("chuông:") || segLower.startsWith("báo thức:") || segLower.startsWith("loại chuông:") -> {
+                                val bVal = seg.substringAfter(":").trim().lowercase(Locale.getDefault())
+                                hasLoudAlarm = when {
+                                    bVal.contains("thường") || bVal.contains("êm") || bVal.contains("nhẹ") || bVal.contains("không") || bVal.contains("tắt") -> false
+                                    bVal.contains("to") || bVal.contains("lớn") || bVal.contains("mạnh") || bVal.contains("có") || bVal.contains("bật") -> true
+                                    else -> false
+                                }
+                            }
+                            segLower.startsWith("tự động:") || segLower.startsWith("thao tác:") -> {
+                                explicitActionText = seg.substringAfter(":").trim()
+                            }
+                            else -> {
+                                val cleanedVal = seg
+                                    .removePrefix("Hướng dẫn:")
+                                    .removePrefix("hướng dẫn:")
+                                    .removePrefix("Chi tiết:")
+                                    .removePrefix("chi tiết:")
+                                    .trim()
+                                if (stepTitle.isBlank()) {
+                                    stepTitle = cleanedVal
+                                } else if (cleanedVal.isNotBlank()) {
+                                    instructionParts.add(cleanedVal)
+                                }
+                            }
+                        }
+                    }
+
+                    if (stepTitle.isBlank()) stepTitle = "Công việc ${steps.size + 1}"
+                    val instr = instructionParts.joinToString(". ")
+                    val autoAlarm = hasLoudAlarm ?: (lowerLine.contains("chuông to") || lowerLine.contains("báo thức lớn") || lowerLine.contains("kho cá"))
+                    val (effAction, effPkg, effApp) = detectAutomationAction(stepTitle, "$instr $explicitActionText", explicitActionText)
+
+                    steps.add(
+                        AiScheduleStep(
+                            timeScheduled = normalizeTime(timeStr),
+                            title = stepTitle,
+                            instruction = instr,
+                            priority = priority,
+                            hasLoudAlarm = autoAlarm,
+                            actionType = effAction,
+                            targetPackageName = effPkg,
+                            targetAppName = effApp
+                        )
+                    )
+                    continue
+                }
+            }
+        }
+
+        if (steps.isEmpty()) return null
+
+        val finalTitle = title.ifBlank { "Lịch trình từ AI ngoài" }
+        val finalStation = stationName.ifBlank { finalTitle.take(28) }
+        return AiSchedulePlan(
+            title = finalTitle,
+            suggestedStationName = finalStation,
+            suggestedIcon = icon.ifBlank { "📅" },
+            steps = steps
+        )
+    }
+
+    private fun normalizeVietnameseTimeMatch(rawTime: String): String {
+        val cleaned = rawTime.trim().lowercase(Locale.getDefault())
+        if (cleaned.contains("giờ")) {
+            val parts = cleaned.split("giờ")
+            val h = parts.getOrNull(0)?.trim()?.toIntOrNull() ?: 8
+            val m = parts.getOrNull(1)?.replace("phút", "")?.trim()?.toIntOrNull() ?: 0
+            return String.format(Locale.getDefault(), "%02d:%02d", h.coerceIn(0, 23), m.coerceIn(0, 59))
+        }
+        return cleaned.replace('h', ':')
     }
 
     private fun parsePlainTextSchedule(text: String): AiSchedulePlan? {
-        val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() }
+        val lines = text.lines().map { stripMarkdownDecoration(it) }.filter { it.isNotBlank() }
         val timeRegex = """(?:^|\b)(\d{1,2}[:h]\d{2})\b""".toRegex()
         val steps = mutableListOf<AiScheduleStep>()
 
         for (line in lines) {
+            val lowerLine = line.lowercase(Locale.getDefault())
+            if (steps.isNotEmpty() && isTrailingAiNoteLine(lowerLine)) {
+                break
+            }
             val match = timeRegex.find(line)
             if (match != null) {
                 val timeStr = match.groupValues[1].replace('h', ':')
                 val normalizedTime = normalizeTime(timeStr)
-                val remaining = line.replace(match.value, "").trim(' ', '-', ':', '•', '*', '\t')
+                val remaining = line.replace(match.value, "")
+                    .replace("""^\s*[-–~]\s*\d{1,2}[:h]\d{2}""".toRegex(), "")
+                    .trim(' ', '-', '–', ':', '•', '*', '\t', '[', ']')
                 val parts = remaining.split(" - ", " : ", " | ")
                 val title = parts.firstOrNull()?.trim() ?: "Công việc"
                 val instr = if (parts.size > 1) parts.drop(1).joinToString(" - ").trim() else ""
-                val isCooking = line.lowercase().let { it.contains("cá") || it.contains("nấu") || it.contains("kho") }
+                val isCooking = line.lowercase().let {
+                    it.contains("chuông to") || it.contains("báo thức to") || it.contains("kho cá")
+                }
 
-                val (effAction, effPkg, effApp) = detectAutomationAction(title, instr, line)
+                val (effAction, effPkg, effApp) = detectAutomationAction(title, instr, "")
 
                 steps.add(
                     AiScheduleStep(
                         timeScheduled = normalizedTime,
                         title = title.ifBlank { "Hoạt động" },
                         instruction = instr,
-                        priority = "Bình thường",
+                        priority = if (line.lowercase().contains("ưu tiên cao")) "Cao" else "Bình thường",
                         hasLoudAlarm = isCooking,
                         actionType = effAction,
                         targetPackageName = effPkg,
@@ -1188,7 +1358,7 @@ Tôi muốn có thể copy nguyên khối JSON và dán trực tiếp vào app m
             }
         }
 
-        if (steps.size >= 2) {
+        if (steps.isNotEmpty()) {
             return AiSchedulePlan(
                 title = "Lịch trình từ văn bản",
                 suggestedStationName = "Lịch trình 📅",
@@ -1220,7 +1390,7 @@ Tôi muốn có thể copy nguyên khối JSON và dán trực tiếp vào app m
 
     fun analyzeRoadmapIntent(
         topic: String,
-        currentDurationDays: Int = 90,
+        currentDurationDays: Int? = null,
         selectedPlanType: RoadmapPlanType = RoadmapPlanType.AUTO
     ): RoadmapIntentAnalysis {
         val lower = topic.lowercase().trim()
@@ -1283,20 +1453,20 @@ Tôi muốn có thể copy nguyên khối JSON và dán trực tiếp vào app m
 
         val effectiveType = if (selectedPlanType != RoadmapPlanType.AUTO) selectedPlanType else autoType
 
-        // 3. Xung đột giữa sự kiện ngắn và số ngày 90
-        val isConflict = (effectiveType == RoadmapPlanType.SHORT_EVENT || (effectiveType == RoadmapPlanType.AUTO && hasShort && !hasPrep)) &&
-                currentDurationDays >= 60
+        // 3. Chỉ cảnh báo xung đột khi người dùng CHỦ ĐỘNG nhập số ngày lớn (>= 60) cho sự kiện ngắn
+        val isConflict = currentDurationDays != null && currentDurationDays >= 60 &&
+                (effectiveType == RoadmapPlanType.SHORT_EVENT || (effectiveType == RoadmapPlanType.AUTO && hasShort && !hasPrep))
 
         val suggestedDays = when (effectiveType) {
             RoadmapPlanType.SHORT_EVENT -> if (lower.contains("qua đêm") || (detectedTimeMatch?.contains("23") == true)) 2 else 1
             RoadmapPlanType.TIME_BOUND -> 7
             RoadmapPlanType.HYBRID -> (detectedPrepMatch ?: 60) + (detectedFollowUpMatch ?: 3) + 2
-            RoadmapPlanType.MULTI_DAY -> currentDurationDays
-            RoadmapPlanType.AUTO -> if (hasShort) 2 else currentDurationDays
+            RoadmapPlanType.MULTI_DAY -> currentDurationDays ?: 0
+            RoadmapPlanType.AUTO -> if (hasShort) 2 else (currentDurationDays ?: 0)
         }
 
         val conflictReason = if (isConflict) {
-            "Yêu cầu này có vẻ là một sự kiện ngắn (${if (detectedDurationMatch != null) "${detectedDurationMatch.toInt()} tiếng" else "vài tiếng/1-2 ngày"}), nhưng bạn đang chọn kế hoạch $currentDurationDays ngày. Bạn muốn tạo lịch trình sự kiện hay giữ kế hoạch chuẩn bị $currentDurationDays ngày?"
+            "Yêu cầu này có vẻ là một sự kiện ngắn (${if (detectedDurationMatch != null) "${detectedDurationMatch.toInt()} tiếng" else "vài tiếng/1-2 ngày"}), nhưng bạn đang nhập $currentDurationDays ngày. Bạn muốn tạo lịch trình sự kiện hay giữ $currentDurationDays ngày?"
         } else ""
 
         return RoadmapIntentAnalysis(
@@ -2026,34 +2196,35 @@ Tôi muốn có thể copy nguyên khối JSON và dán trực tiếp vào app m
     }
 
     /**
-     * Sinh văn bản Prompt tối ưu để nhờ AI ngoài (ChatGPT, Claude, DeepSeek...)
-     * lập Lộ trình & Kế hoạch Đa tháng kèm khuôn mẫu JSON chuẩn.
+     * Sinh văn bản yêu cầu hoàn chỉnh bằng tiếng Việt tự nhiên để nhờ AI ngoài
+     * lập Lộ trình & Kế hoạch Đa tháng / Sự kiện chuẩn xác.
      */
     fun generateExternalRoadmapPrompt(
         topic: String,
         startDate: String = "2026-10-29",
-        durationDays: Int = 90,
+        durationDays: Int? = null,
         category: String = "Nông nghiệp",
         planType: RoadmapPlanType = RoadmapPlanType.AUTO
     ): String {
-        val cleanTopic = topic.trim().ifBlank { "Lộ trình kế hoạch chi tiết" }
-        val analysis = analyzeRoadmapIntent(cleanTopic, durationDays, planType)
+        val cleanTopic = topic.trim().ifBlank { "Lộ trình kế hoạch theo nhu cầu" }
+        val validDays = durationDays?.takeIf { it > 0 }
+        val analysis = analyzeRoadmapIntent(cleanTopic, validDays, planType)
         val lower = cleanTopic.lowercase()
 
         val categoryEmoji = when {
             category.contains("Nông nghiệp") || lower.contains("ngô") || lower.contains("lúa") || lower.contains("cà chua") -> "🌱"
-            category.contains("Du lịch") || lower.contains("phượt") || lower.contains("bay") || lower.contains("chuyến bay") -> "✈️"
+            category.contains("Du lịch") || lower.contains("phượt") || lower.contains("bay") || lower.contains("chuyến bay") || lower.contains("đi chơi") -> "✈️"
             category.contains("Học tập") || lower.contains("học") || lower.contains("thi") || lower.contains("tiếng") -> "📚"
             category.contains("Sức khỏe") || lower.contains("khám") || lower.contains("chạy") || lower.contains("gym") -> "🏥"
             else -> "🎯"
         }
 
         val typeDescription = when (analysis.detectedType) {
-            RoadmapPlanType.SHORT_EVENT -> "SỰ KIỆN NGẮN CÓ THỜI ĐIỂM CỐ ĐỊNH (vài tiếng đến 1-2 ngày, ví dụ chuyến bay, khám bệnh, thi cử, phỏng vấn)"
-            RoadmapPlanType.TIME_BOUND -> "CÔNG VIỆC CÓ THỜI HẠN (vài ngày đến 2 tuần, ví dụ chuyển nhà, hoàn tất dự án)"
-            RoadmapPlanType.HYBRID -> "LỊCH TRÌNH HỖN HỢP (Thời gian chuẩn bị trước + Sự kiện chính + Thời gian theo dõi/ổn định sau sự kiện)"
-            RoadmapPlanType.MULTI_DAY -> "KẾ HOẠCH DÀI HẠN ĐA THÁNG (trồng trọt, canh tác, học ngoại ngữ, rèn luyện 30-100 ngày)"
-            RoadmapPlanType.AUTO -> "TỰ ĐỘNG PHÂN LOẠI THEO NỘI DUNG (Sự kiện ngắn, Có thời hạn, Đa tháng hoặc Hỗn hợp)"
+            RoadmapPlanType.SHORT_EVENT -> "Sự kiện ngắn có thời điểm cố định (vài tiếng đến 1-2 ngày, ví dụ chuyến bay, khám bệnh, thi cử, phỏng vấn)"
+            RoadmapPlanType.TIME_BOUND -> "Công việc có thời hạn (vài ngày đến 2 tuần, ví dụ chuyển nhà, hoàn tất dự án)"
+            RoadmapPlanType.HYBRID -> "Lịch trình hỗn hợp (Thời gian chuẩn bị trước + Sự kiện chính + Thời gian theo dõi sau sự kiện)"
+            RoadmapPlanType.MULTI_DAY -> "Kế hoạch nhiều ngày (tự căn cứ theo thời gian người dùng nêu trong yêu cầu)"
+            RoadmapPlanType.AUTO -> "Tự động phân loại và xác định số ngày thực tế theo nội dung yêu cầu"
         }
 
         val eventDetailsBuilder = StringBuilder()
@@ -2067,81 +2238,104 @@ Tôi muốn có thể copy nguyên khối JSON và dán trực tiếp vào app m
         if (analysis.detectedFollowUpDays != null) eventDetailsBuilder.append("- Thời gian theo dõi sau sự kiện: ${analysis.detectedFollowUpDays} ngày\n")
 
         val eventDetailsStr = eventDetailsBuilder.toString().trim()
+        val durationInputLine = if (validDays != null) "- Số ngày mong muốn: $validDays ngày\n" else ""
+        val totalDaysRule = if (validDays != null) {
+            "1. Trước khi lập lịch, hãy xác định đây là sự kiện ngắn, công việc có thời hạn hay kế hoạch dài ngày. KHÔNG mặc định kéo dài thành $validDays ngày nếu thực tế chỉ là sự kiện ngắn (ví dụ chuyến bay 4 tiếng chỉ lập các mốc quanh chuyến bay trong 1-2 ngày)."
+        } else {
+            "1. Tự xác định tổng số ngày thực tế dựa hoàn toàn vào nội dung yêu cầu của tôi (ví dụ: nếu tôi ghi \"1 tuần\" thì lập 7 ngày, nếu là sự kiện vài tiếng hoặc 1-2 ngày thì chỉ lập đúng từng đó ngày, KHÔNG tự kéo dài thành 30 hay 90 ngày)."
+        }
+        val totalDaysTemplateLine = if (validDays != null) {
+            val effectiveTotalDays = if (analysis.isShortEvent) analysis.suggestedDurationDays else validDays
+            "Tổng số ngày: $effectiveTotalDays ngày"
+        } else {
+            "Tổng số ngày: [Tự ghi đúng tổng số ngày thực tế phù hợp với yêu cầu, ví dụ: 7 ngày]"
+        }
+        val timezoneSample = if (analysis.detectedTimezone != null) " | Múi giờ: ${analysis.detectedTimezone}" else ""
 
         return """
-Hãy đóng vai trò là chuyên gia thiết kế lộ trình & kế hoạch AI hàng đầu. Hãy giúp tôi tạo một Lộ trình chuẩn xác cho yêu cầu sau:
+Hãy đóng vai trò là chuyên gia thiết kế Lộ trình & Kế hoạch chuyên nghiệp. Hãy giúp tôi tạo một lộ trình chuẩn xác cho yêu cầu sau:
 
 NỘI DUNG YÊU CẦU:
 "$cleanTopic"
 
 THÔNG TIN ĐẦU VÀO:
 - Ngày bắt đầu kế hoạch: $startDate
-- Tổng số ngày người dùng đang chọn trên giao diện: $durationDays ngày
-- Phân loại lộ trình mong muốn: ${analysis.detectedType.displayName} ($typeDescription)
-- Danh mục: $category $categoryEmoji
-${if (eventDetailsStr.isNotBlank()) "THÔNG TIN SỰ KIỆN ĐÃ NHẬN DIỆN ĐƯỢC:\n$eventDetailsStr" else ""}
-
+$durationInputLine- Phân loại lộ trình mong muốn: ${analysis.detectedType.displayName} ($typeDescription)
+- Lĩnh vực: $category $categoryEmoji
+${if (eventDetailsStr.isNotBlank()) "THÔNG TIN SỰ KIỆN ĐÃ NHẬN DIỆN ĐƯỢC:\n$eventDetailsStr\n" else ""}
 QUY TẮC BẮT BUỘC KHI LẬP LỊCH TRÌNH:
-1. “Trước khi tạo lịch trình, hãy xác định người dùng đang yêu cầu một sự kiện ngắn, một công việc có thời hạn hay một kế hoạch dài hạn. Không được mặc định rằng thời lượng của sự kiện bằng số ngày trong trường totalDays. Nếu người dùng yêu cầu một chuyến bay kéo dài 4 tiếng, hãy lập lịch theo các mốc cần thiết quanh chuyến bay, không tạo công việc cho đủ 90 ngày chỉ vì trường số ngày đang đặt là 90. Chỉ tạo kế hoạch 90 ngày nếu người dùng thực sự yêu cầu thời gian chuẩn bị hoặc theo dõi 90 ngày.”
-2. Với SỰ KIỆN NGẮN (như chuyến bay, đi khám, thi cử): Tạo từ 5 đến 12 nhiệm vụ thực tế và hợp lý quanh sự kiện (chuẩn bị trước sự kiện, lúc diễn ra, và sau sự kiện). Đặt totalDays đúng với thực tế (1 đến 2 ngày). KHÔNG tạo việc lặp lại vô nghĩa để lấp đầy 90 ngày.
-3. Với LỊCH TRÌNH HỖN HỢP: Tách rõ 3 loại thời gian:
-   - Thời gian chuẩn bị trước sự kiện
-   - Thời lượng sự kiện diễn ra
-   - Thời gian theo dõi/ổn định sau sự kiện
+$totalDaysRule
+2. Với SỰ KIỆN NGẮN (chuyến bay, đi khám, thi cử, phỏng vấn...): Tạo 5 đến 12 mốc thực tế quanh sự kiện và ghi đúng Tổng số ngày thực tế (1 đến 2 ngày). KHÔNG tạo việc lặp lại vô nghĩa.
+3. Với LỊCH TRÌNH HỖN HỢP: Tách rõ 3 phần: chuẩn bị trước sự kiện, lúc diễn ra sự kiện, và theo dõi/ổn định sau sự kiện.
 4. XỬ LÝ SỰ KIỆN QUA ĐÊM & MÚI GIỜ:
-   - Nếu sự kiện bắt đầu đêm (ví dụ 23:00) và kéo dài qua nửa đêm hôm sau (ví dụ hạ cánh lúc 02:00 - 04:00 sáng): các nhiệm vụ sau 00:00 PHẢI được gán dayOffset tăng thêm 1 (ngày hôm sau).
-   - Nếu có chênh lệch múi giờ (ví dụ Hàn Quốc KST UTC+9 sang Việt Nam ICT UTC+7), hãy ghi chú rõ múi giờ ở từng mốc.
-   - Không tự ý bịa đặt số hiệu chuyến bay, nhà ga hoặc thông tin đặt chỗ khi người dùng chưa cung cấp (ghi chú 'cần đối chiếu vé thật').
+   - Nếu sự kiện bắt đầu đêm (ví dụ 23:00 Ngày 1) và kéo dài qua nửa đêm sang sáng hôm sau (02:00 - 04:00): các mốc sau 00:00 PHẢI chuyển sang Ngày tiếp theo (ví dụ Ngày 2).
+   - Nếu có chênh lệch múi giờ (ví dụ Hàn Quốc KST UTC+9 sang Việt Nam ICT UTC+7), ghi rõ múi giờ ở từng mốc.
+   - Không tự bịa số hiệu chuyến bay, nhà ga khi chưa cung cấp (ghi chú "cần đối chiếu vé thật").
 
-CẤU TRÚC JSON BẮT BUỘC TRẢ VỀ:
-BẮT BUỘC chỉ trả về duy nhất một khối JSON hợp lệ nằm trong cặp ```json ... ``` để tôi sao chép và dán trực tiếp vào ứng dụng Android:
+CÁCH TRÌNH BÀY CÂU TRẢ LỜI (BẮT BUỘC):
+Hãy viết câu trả lời hoàn toàn bằng TIẾNG VIỆT BÌNH THƯỜNG, sạch sẽ, dễ đọc theo đúng mẫu dưới đây để tôi sao chép dán thẳng vào ứng dụng:
 
-```json
-{
-  "title": "$cleanTopic",
-  "category": "$category",
-  "icon": "$categoryEmoji",
-  "totalDays": ${if (analysis.isShortEvent) analysis.suggestedDurationDays else durationDays},
-  "planType": "${analysis.detectedType.code}",
-  ${if (analysis.detectedEventDate != null) "\"eventDate\": \"${analysis.detectedEventDate}\"," else ""}
-  ${if (analysis.detectedEventTime != null) "\"eventTime\": \"${analysis.detectedEventTime}\"," else ""}
-  ${if (analysis.detectedDurationHours != null) "\"eventDurationMinutes\": ${(analysis.detectedDurationHours * 60).toInt()}," else ""}
-  ${if (analysis.detectedTimezone != null) "\"timezone\": \"${analysis.detectedTimezone}\"," else ""}
-  "description": "Mô tả ngắn gọn mục tiêu và tổng quan các mốc chính của lộ trình.",
-  "tasks": [
-    {
-      "dayOffset": 0,
-      "scheduledTime": "19:00",
-      "phase": "Giai đoạn 1: Chuẩn bị",
-      "title": "Tên nhiệm vụ cụ thể",
-      "instruction": "Hướng dẫn chi tiết, giấy tờ cần chuẩn bị hoặc lưu ý an toàn",
-      "priority": "Cao",
-      "hasLoudAlarm": true,
-      "timezone": "KST"
-    }
-  ]
-}
-```
+=== LỘ TRÌNH KẾ HOẠCH ===
+Tên lộ trình: $cleanTopic
+Lĩnh vực: $category
+Biểu tượng: $categoryEmoji
+$totalDaysTemplateLine
+Loại kế hoạch: ${analysis.detectedType.displayName}
+${if (analysis.detectedEventDate != null) "Ngày sự kiện: ${analysis.detectedEventDate}" else ""}
+${if (analysis.detectedEventTime != null) "Giờ sự kiện: ${analysis.detectedEventTime}" else ""}
+${if (analysis.detectedTimezone != null) "Múi giờ: ${analysis.detectedTimezone}" else ""}
+Mô tả ngắn: [Tóm tắt ngắn gọn mục tiêu và các chặng chính của lộ trình]
+
+Danh sách các mốc công việc:
+- Ngày 1 | 08:00 | Tên công việc cụ thể | Hướng dẫn chi tiết, giấy tờ hoặc lưu ý an toàn | Ưu tiên: Cao | Chuông: To$timezoneSample
+- Ngày 2 | 09:00 | Tên công việc tiếp theo | Hướng dẫn chi tiết cần làm | Ưu tiên: Bình thường | Chuông: Thường$timezoneSample
+
+Quy tắc định dạng từng dòng mốc:
+1. CHỈ trả lời đúng phần mẫu từ "=== LỘ TRÌNH KẾ HOẠCH ===" đến dòng mốc công việc cuối cùng để tôi sao chép ngay. TUYỆT ĐỐI KHÔNG viết lời chào mở đầu, KHÔNG thêm mục "Lưu ý:", "Ghi chú:", "Mẹo:", "Bản đồ", nguồn tham khảo hay bất kỳ giải thích nào ở cuối câu trả lời.
+2. Trình bày toàn bộ bằng tiếng Việt bình thường, KHÔNG dùng mã lập trình hay ký hiệu ngoặc nhọn.
+3. Mỗi mốc viết trên 1 dòng bắt đầu bằng dấu "-", các phần ngăn cách bằng dấu "|".
+4. Cột ngày ghi dạng "Ngày 1", "Ngày 2", "Ngày 3"... tính từ ngày bắt đầu.
+5. Cột giờ dùng định dạng 24 giờ (ví dụ 07:30, 19:00, 23:15).
+6. Mức ưu tiên chỉ ghi: Cao, Bình thường hoặc Thấp.
+7. Mục Chuông chỉ ghi "To" (báo thức lớn cho việc quan trọng dễ quên/lỡ giờ) hoặc "Thường" (thông báo êm).
         """.trimIndent()
     }
 
+    private fun isTrailingAiNoteLine(lowerLine: String): Boolean {
+        val trimmed = lowerLine.trimStart('#', '*', '-', '•', ' ').trim()
+        return trimmed.startsWith("=== hết") ||
+            trimmed.startsWith("lưu ý:") ||
+            trimmed == "lưu ý" ||
+            trimmed.startsWith("ghi chú:") ||
+            trimmed == "ghi chú" ||
+            trimmed.startsWith("chú ý:") ||
+            trimmed.startsWith("bản đồ") ||
+            trimmed.startsWith("nguồn:") ||
+            trimmed == "nguồn" ||
+            trimmed.startsWith("mẹo:") ||
+            trimmed.startsWith("có thể bạn cũng quan tâm")
+    }
+
     /**
-     * Phân tích cú pháp văn bản hoặc chuỗi JSON do AI ngoài (ChatGPT, Claude...) sinh ra
+     * Phân tích văn bản tiếng Việt (hoặc chuỗi JSON cũ) do AI ngoài sinh ra
      * để tạo thành một đối tượng AiRoadmapPlan hoàn chỉnh.
      */
     fun parseExternalRoadmap(rawInput: String): Pair<AiRoadmapPlan?, String?> {
         val rawText = rawInput.trim()
         if (rawText.isBlank()) {
-            return Pair(null, "Nội dung dán vào đang trống. Vui lòng dán câu trả lời hoặc khối JSON từ AI khác.")
+            return Pair(null, "Nội dung dán vào đang trống. Vui lòng dán câu trả lời lộ trình từ AI khác.")
         }
 
+        // 1. Vẫn hỗ trợ tương thích ngược nếu người dùng dán khối JSON cũ
         try {
             var jsonString: String? = null
             val jsonBlockRegex = "```(?:json)?\\s*([\\s\\S]*?)\\s*```".toRegex()
             val match = jsonBlockRegex.find(rawText)
             if (match != null) {
                 jsonString = match.groupValues[1].trim()
-            } else if (rawText.contains("{") && rawText.contains("}")) {
+            } else if (rawText.contains("{") && rawText.contains("}") &&
+                (rawText.contains("\"tasks\"") || rawText.contains("\"steps\"") || rawText.contains("\"roadmap\""))
+            ) {
                 val start = rawText.indexOf("{")
                 val end = rawText.lastIndexOf("}")
                 if (start in 0 until end) {
@@ -2149,126 +2343,412 @@ BẮT BUỘC chỉ trả về duy nhất một khối JSON hợp lệ nằm tron
                 }
             }
 
-            if (jsonString.isNullOrBlank()) {
-                return Pair(null, "Không tìm thấy khối JSON hợp lệ. Vui lòng đảm bảo nội dung chứa khối { \"title\": ... } hoặc đặt trong ```json ... ```")
-            }
-
-            val planJson = JSONObject(jsonString)
-            val title = planJson.optString("title").ifBlank {
-                planJson.optString("roadmapTitle", "Lộ trình AI").ifBlank { "Lộ trình Kế hoạch" }
-            }
-            val category = planJson.optString("category", "Đời sống")
-            val icon = planJson.optString("icon", "🌱")
-            var totalDays = planJson.optInt("totalDays", 0)
-            val description = planJson.optString("description", "")
-            val planType = planJson.optString("planType", "MULTI_DAY")
-            val eventDate = if (planJson.has("eventDate")) planJson.optString("eventDate") else null
-            val eventTime = if (planJson.has("eventTime")) planJson.optString("eventTime") else null
-            val durationMin = if (planJson.has("eventDurationMinutes")) planJson.optInt("eventDurationMinutes") else null
-            val timezone = if (planJson.has("timezone")) planJson.optString("timezone") else null
-            val prepDays = if (planJson.has("preparationDays")) planJson.optInt("preparationDays") else null
-            val followUpDays = if (planJson.has("followUpDays")) planJson.optInt("followUpDays") else null
-
-            val tasksArray = planJson.optJSONArray("tasks")
-                ?: planJson.optJSONArray("steps")
-                ?: planJson.optJSONArray("roadmap")
-
-            if (tasksArray == null || tasksArray.length() == 0) {
-                return Pair(null, "Khối JSON không chứa danh sách các mốc công việc ('tasks').")
-            }
-
-            val tasksList = mutableListOf<AiRoadmapTaskStep>()
-            var maxOffset = 0
-            var prevTimeMinutes = -1
-            var overnightDayAdded = 0
-
-            for (i in 0 until tasksArray.length()) {
-                val tObj = tasksArray.optJSONObject(i) ?: continue
-
-                // Check dayOffset or day (if external AI used 1-based "day" or "dayNumber")
-                var dayOffset = when {
-                    tObj.has("dayOffset") -> tObj.optInt("dayOffset", 0)
-                    tObj.has("day") -> maxOf(0, tObj.optInt("day", 1) - 1)
-                    tObj.has("dayNumber") -> maxOf(0, tObj.optInt("dayNumber", 1) - 1)
-                    else -> i * 5
+            if (!jsonString.isNullOrBlank() && jsonString.contains("{")) {
+                val planJson = JSONObject(jsonString)
+                val title = planJson.optString("title").ifBlank {
+                    planJson.optString("roadmapTitle", "Lộ trình AI").ifBlank { "Lộ trình Kế hoạch" }
                 }
+                val category = planJson.optString("category", "Đời sống")
+                val icon = planJson.optString("icon", "🌱")
+                var totalDays = planJson.optInt("totalDays", 0)
+                val description = planJson.optString("description", "")
+                val planType = planJson.optString("planType", "MULTI_DAY")
+                val eventDate = if (planJson.has("eventDate")) planJson.optString("eventDate") else null
+                val eventTime = if (planJson.has("eventTime")) planJson.optString("eventTime") else null
+                val durationMin = if (planJson.has("eventDurationMinutes")) planJson.optInt("eventDurationMinutes") else null
+                val timezone = if (planJson.has("timezone")) planJson.optString("timezone") else null
+                val prepDays = if (planJson.has("preparationDays")) planJson.optInt("preparationDays") else null
+                val followUpDays = if (planJson.has("followUpDays")) planJson.optInt("followUpDays") else null
 
-                val rawTime = tObj.optString("scheduledTime", "08:00").ifBlank {
-                    tObj.optString("time", "08:00")
-                }
-                val normalizedTime = normalizeTime(rawTime)
-                val phase = tObj.optString("phase").ifBlank { "Giai đoạn ${i + 1}" }
-                val taskTitle = tObj.optString("title").ifBlank { "Công việc mốc ngày ${dayOffset + 1}" }
-                val instr = tObj.optString("instruction", "")
-                val priority = tObj.optString("priority", "Bình thường")
-                val hasLoudAlarm = tObj.optBoolean("hasLoudAlarm", false)
-                val tTimezone = if (tObj.has("timezone")) tObj.optString("timezone") else timezone
+                val tasksArray = planJson.optJSONArray("tasks")
+                    ?: planJson.optJSONArray("steps")
+                    ?: planJson.optJSONArray("roadmap")
 
-                // Tự động xử lý nếu sự kiện kéo dài qua nửa đêm (ví dụ từ 23:00 chuyển sang 02:00) mà AI chưa tăng dayOffset
-                val parts = normalizedTime.split(":")
-                val curMinutes = (parts.getOrNull(0)?.toIntOrNull() ?: 0) * 60 + (parts.getOrNull(1)?.toIntOrNull() ?: 0)
-                if (prevTimeMinutes >= 20 * 60 && curMinutes <= 6 * 60 && dayOffset == 0 && overnightDayAdded == 0) {
-                    overnightDayAdded = 1
-                }
-                if (overnightDayAdded > 0 && dayOffset == 0) {
-                    dayOffset += overnightDayAdded
-                }
-                prevTimeMinutes = curMinutes
+                if (tasksArray != null && tasksArray.length() > 0) {
+                    val tasksList = mutableListOf<AiRoadmapTaskStep>()
+                    var maxOffset = 0
+                    var prevTimeMinutes = -1
+                    var overnightDayAdded = 0
 
-                if (dayOffset > maxOffset) {
-                    maxOffset = dayOffset
-                }
+                    for (i in 0 until tasksArray.length()) {
+                        val tObj = tasksArray.optJSONObject(i) ?: continue
+                        var dayOffset = when {
+                            tObj.has("dayOffset") -> tObj.optInt("dayOffset", 0)
+                            tObj.has("day") -> maxOf(0, tObj.optInt("day", 1) - 1)
+                            tObj.has("dayNumber") -> maxOf(0, tObj.optInt("dayNumber", 1) - 1)
+                            else -> i * 5
+                        }
 
-                tasksList.add(
-                    AiRoadmapTaskStep(
-                        dayOffset = dayOffset,
-                        scheduledTime = normalizedTime,
-                        phase = phase,
-                        title = taskTitle,
-                        instruction = instr,
-                        priority = priority,
-                        hasLoudAlarm = hasLoudAlarm,
-                        timezone = tTimezone
-                    )
-                )
+                        val rawTime = tObj.optString("scheduledTime", "08:00").ifBlank {
+                            tObj.optString("time", "08:00")
+                        }
+                        val normalizedTime = normalizeTime(rawTime)
+                        val phase = tObj.optString("phase").ifBlank { "Giai đoạn ${i + 1}" }
+                        val taskTitle = tObj.optString("title").ifBlank { "Công việc mốc ngày ${dayOffset + 1}" }
+                        val instr = tObj.optString("instruction", "")
+                        val priority = tObj.optString("priority", "Bình thường")
+                        val hasLoudAlarm = tObj.optBoolean("hasLoudAlarm", false)
+                        val tTimezone = if (tObj.has("timezone")) tObj.optString("timezone") else timezone
+
+                        val parts = normalizedTime.split(":")
+                        val curMinutes = (parts.getOrNull(0)?.toIntOrNull() ?: 0) * 60 + (parts.getOrNull(1)?.toIntOrNull() ?: 0)
+                        if (prevTimeMinutes >= 20 * 60 && curMinutes <= 6 * 60 && dayOffset == 0 && overnightDayAdded == 0) {
+                            overnightDayAdded = 1
+                        }
+                        if (overnightDayAdded > 0 && dayOffset == 0) {
+                            dayOffset += overnightDayAdded
+                        }
+                        prevTimeMinutes = curMinutes
+
+                        if (dayOffset > maxOffset) maxOffset = dayOffset
+
+                        tasksList.add(
+                            AiRoadmapTaskStep(
+                                dayOffset = dayOffset,
+                                scheduledTime = normalizedTime,
+                                phase = phase,
+                                title = taskTitle,
+                                instruction = instr,
+                                priority = priority,
+                                hasLoudAlarm = hasLoudAlarm,
+                                timezone = tTimezone
+                            )
+                        )
+                    }
+
+                    if (tasksList.isNotEmpty()) {
+                        tasksList.sortBy { it.dayOffset }
+                        val isShortOrEvent = planType == "SHORT_EVENT" || (maxOffset <= 1 && totalDays >= 30)
+                        if (isShortOrEvent || totalDays <= 0) {
+                            totalDays = maxOffset + 1
+                        }
+                        return Pair(
+                            AiRoadmapPlan(
+                                title = title,
+                                category = category,
+                                icon = icon.ifBlank { "🌱" },
+                                totalDays = totalDays,
+                                description = description,
+                                tasks = tasksList,
+                                planType = planType,
+                                eventDate = eventDate,
+                                eventTime = eventTime,
+                                eventDurationMinutes = durationMin,
+                                timezone = timezone,
+                                preparationDays = prepDays,
+                                followUpDays = followUpDays
+                            ),
+                            null
+                        )
+                    }
+                }
             }
-
-            if (tasksList.isEmpty()) {
-                return Pair(null, "Không có mốc công việc hợp lệ nào trong danh sách.")
-            }
-
-            // Sắp xếp các tasks theo thứ tự dayOffset tăng dần
-            tasksList.sortBy { it.dayOffset }
-
-            // Chuẩn hóa totalDays nếu là sự kiện ngắn hoặc external AI đặt 90 ngày cho 1-2 ngày sự kiện
-            val isShortOrEvent = planType == "SHORT_EVENT" || (maxOffset <= 1 && totalDays >= 30)
-            if (isShortOrEvent) {
-                totalDays = maxOffset + 1
-            } else if (totalDays <= 0) {
-                totalDays = maxOffset + 1
-            }
-
-            val plan = AiRoadmapPlan(
-                title = title,
-                category = category,
-                icon = icon.ifBlank { "🌱" },
-                totalDays = totalDays,
-                description = description,
-                tasks = tasksList,
-                planType = planType,
-                eventDate = eventDate,
-                eventTime = eventTime,
-                eventDurationMinutes = durationMin,
-                timezone = timezone,
-                preparationDays = prepDays,
-                followUpDays = followUpDays
-            )
-            return Pair(plan, null)
-
         } catch (e: Exception) {
-            Log.e("AiScheduleService", "Error parsing external roadmap JSON: ${e.message}", e)
-            return Pair(null, "Lỗi phân tích JSON lộ trình: ${e.localizedMessage ?: "Cấu trúc không hợp lệ"}")
+            Log.d("AiScheduleService", "Not legacy roadmap JSON, trying Vietnamese text parser: ${e.message}")
         }
+
+        // 2. Phân tích văn bản tiếng Việt dễ đọc
+        val vnRoadmap = parseVietnameseRoadmapText(rawText)
+        if (vnRoadmap != null && vnRoadmap.tasks.isNotEmpty()) {
+            return Pair(vnRoadmap, null)
+        }
+
+        return Pair(
+            null,
+            "Chưa nhận diện được danh sách các mốc công việc trong nội dung vừa dán. Hãy đảm bảo mỗi mốc có ghi ngày (ví dụ: - Ngày 1 | 08:00 | Giai đoạn | Tên việc | Chi tiết) hoặc dùng nút 'Tạo yêu cầu ngay' để lấy mẫu chuẩn cho AI."
+        )
+    }
+
+    private fun parseVietnameseRoadmapText(rawText: String): AiRoadmapPlan? {
+        var title = ""
+        var category = "Đời sống"
+        var icon = "🌱"
+        var totalDays = 0
+        var planType = "MULTI_DAY"
+        var eventDate: String? = null
+        var eventTime: String? = null
+        var timezone: String? = null
+        var description = ""
+        var currentPhaseHeading = "Giai đoạn 1"
+
+        val tasksList = mutableListOf<AiRoadmapTaskStep>()
+        var maxOffset = 0
+        var prevTimeMinutes = -1
+        var overnightDayAdded = 0
+
+        val dayNumRegex = """(?:ngày\s*(?:thứ\s*)?|day\s*)(\d+)""".toRegex(RegexOption.IGNORE_CASE)
+        val timeRegex = """([0-2]?\d[:h][0-5]\d|[0-2]?\d\s*giờ(?:\s*[0-5]?\d)?)""".toRegex(RegexOption.IGNORE_CASE)
+
+        for (rawLine in rawText.lines()) {
+            val cleanLine = stripMarkdownDecoration(rawLine).trim()
+            if (cleanLine.isBlank()) continue
+            val lower = cleanLine.lowercase(Locale.getDefault())
+
+            // Dừng đọc nếu gặp phần lưu ý / bản đồ / nguồn tham khảo thừa ở cuối sau khi đã có danh sách mốc
+            if (tasksList.isNotEmpty() && isTrailingAiNoteLine(lower)) {
+                break
+            }
+
+            // Bỏ qua dòng phân cách/quy tắc
+            if (lower.startsWith("===") || lower.startsWith("danh sách các mốc") ||
+                lower.startsWith("cách trình bày") || lower.startsWith("quy tắc định dạng")
+            ) {
+                continue
+            }
+
+            // Đọc các dòng thông tin chung
+            when {
+                lower.startsWith("tên lộ trình:") || lower.startsWith("tiêu đề:") -> {
+                    val v = cleanLine.substringAfter(":").trim()
+                    if (v.isNotBlank() && !v.startsWith("[")) title = v
+                    continue
+                }
+                lower.startsWith("lĩnh vực:") || lower.startsWith("danh mục:") -> {
+                    val v = cleanLine.substringAfter(":").trim()
+                    if (v.isNotBlank() && !v.startsWith("[")) category = v
+                    continue
+                }
+                lower.startsWith("biểu tượng:") || lower.startsWith("icon:") -> {
+                    val v = cleanLine.substringAfter(":").trim()
+                    icon = normalizeIconCandidate(v, icon)
+                    continue
+                }
+                lower.startsWith("tổng số ngày:") || lower.startsWith("thời lượng:") -> {
+                    val digits = """\d+""".toRegex().find(cleanLine.substringAfter(":"))?.value?.toIntOrNull()
+                    if (digits != null && digits > 0) totalDays = digits
+                    continue
+                }
+                lower.startsWith("loại kế hoạch:") -> {
+                    val pVal = cleanLine.substringAfter(":").lowercase(Locale.getDefault())
+                    planType = when {
+                        pVal.contains("ngắn") || pVal.contains("short") -> "SHORT_EVENT"
+                        pVal.contains("thời hạn") || pVal.contains("time_bound") -> "TIME_BOUND"
+                        pVal.contains("hỗn hợp") || pVal.contains("hybrid") -> "HYBRID"
+                        else -> "MULTI_DAY"
+                    }
+                    continue
+                }
+                lower.startsWith("ngày sự kiện:") -> {
+                    eventDate = cleanLine.substringAfter(":").trim().takeIf { it.isNotBlank() }
+                    continue
+                }
+                lower.startsWith("giờ sự kiện:") -> {
+                    eventTime = cleanLine.substringAfter(":").trim().takeIf { it.isNotBlank() }
+                    continue
+                }
+                lower.startsWith("múi giờ:") -> {
+                    timezone = cleanLine.substringAfter(":").trim().takeIf { it.isNotBlank() }
+                    continue
+                }
+                lower.startsWith("mô tả ngắn:") || lower.startsWith("mô tả:") || lower.startsWith("tóm tắt:") -> {
+                    val v = cleanLine.substringAfter(":").trim()
+                    if (v.isNotBlank() && !v.startsWith("[")) description = v
+                    continue
+                }
+            }
+
+            // Nhận diện dòng tiêu đề Giai đoạn / Chặng (VD: "### Giai đoạn 1: Chuẩn bị" hoặc "Chặng 2: Tăng tốc")
+            if (!cleanLine.contains("|") &&
+                (lower.startsWith("#") || lower.startsWith("giai đoạn") || lower.startsWith("chặng") ||
+                    lower.startsWith("tháng ") || lower.startsWith("tuần ")) &&
+                dayNumRegex.find(cleanLine) == null
+            ) {
+                currentPhaseHeading = cleanLine.trimStart('#', ' ', '-', '•', '*').trim()
+                continue
+            }
+
+            // 1. Trường hợp chuẩn ngăn cách bằng dấu "|"
+            if (cleanLine.contains("|")) {
+                val segments = cleanLine.split("|").map { it.trimStart('-', '•', '*', ' ').trim() }.filter { it.isNotBlank() }
+                if (segments.size >= 2) {
+                    var dayOffset = -1
+                    var timeStr = "08:00"
+                    var phase = ""
+                    var taskTitle = ""
+                    val instrParts = mutableListOf<String>()
+                    var priority = "Bình thường"
+                    var hasLoudAlarm = false
+                    var taskTimezone: String? = timezone
+
+                    val consumedIndices = mutableSetOf<Int>()
+
+                    // Quét trước các cặp từ khóa rõ ràng
+                    segments.forEachIndexed { idx, seg ->
+                        val sLower = seg.lowercase(Locale.getDefault())
+                        when {
+                            sLower.startsWith("ưu tiên:") || sLower.startsWith("mức ưu tiên:") -> {
+                                val pVal = seg.substringAfter(":").trim().lowercase(Locale.getDefault())
+                                priority = when {
+                                    pVal.contains("cao") -> "Cao"
+                                    pVal.contains("thấp") -> "Thấp"
+                                    else -> "Bình thường"
+                                }
+                                consumedIndices.add(idx)
+                            }
+                            sLower.startsWith("chuông:") || sLower.startsWith("báo thức:") || sLower.startsWith("loại chuông:") -> {
+                                val bVal = seg.substringAfter(":").trim().lowercase(Locale.getDefault())
+                                hasLoudAlarm = !(bVal.contains("thường") || bVal.contains("êm") || bVal.contains("nhẹ") || bVal.contains("tắt") || bVal.contains("không")) &&
+                                    (bVal.contains("to") || bVal.contains("lớn") || bVal.contains("mạnh") || bVal.contains("bật") || bVal.contains("có"))
+                                consumedIndices.add(idx)
+                            }
+                            sLower.startsWith("múi giờ:") -> {
+                                taskTimezone = seg.substringAfter(":").trim().takeIf { it.isNotBlank() }
+                                consumedIndices.add(idx)
+                            }
+                        }
+                    }
+
+                    // Phân tích ngày, giờ và các cột còn lại theo thứ tự
+                    val remainingPositional = mutableListOf<String>()
+                    segments.forEachIndexed { idx, seg ->
+                        if (idx in consumedIndices) return@forEachIndexed
+                        val dMatch = if (dayOffset < 0) dayNumRegex.find(seg) else null
+                        val tMatch = timeRegex.find(seg)
+
+                        if (idx == 0 && dMatch != null) {
+                            dayOffset = maxOf(0, (dMatch.groupValues[1].toIntOrNull() ?: 1) - 1)
+                            // Có thể cột 0 gộp cả giờ: "Ngày 1 (08:00)"
+                            if (tMatch != null) {
+                                timeStr = normalizeVietnameseTimeMatch(tMatch.groupValues[1])
+                            }
+                            return@forEachIndexed
+                        }
+                        if (idx <= 1 && tMatch != null && seg.length <= 20) {
+                            timeStr = normalizeVietnameseTimeMatch(tMatch.groupValues[1])
+                            return@forEachIndexed
+                        }
+                        remainingPositional.add(seg)
+                    }
+
+                    if (dayOffset >= 0 || remainingPositional.isNotEmpty()) {
+                        if (dayOffset < 0) dayOffset = maxOffset
+
+                        if (remainingPositional.size >= 3) {
+                            phase = remainingPositional[0]
+                            taskTitle = remainingPositional[1]
+                            instrParts.addAll(remainingPositional.drop(2))
+                        } else if (remainingPositional.size == 2) {
+                            val firstLower = remainingPositional[0].lowercase(Locale.getDefault())
+                            if (firstLower.startsWith("giai đoạn") || firstLower.startsWith("chặng") || firstLower.startsWith("tháng")) {
+                                phase = remainingPositional[0]
+                                taskTitle = remainingPositional[1]
+                            } else {
+                                phase = currentPhaseHeading
+                                taskTitle = remainingPositional[0]
+                                instrParts.add(remainingPositional[1])
+                            }
+                        } else if (remainingPositional.size == 1) {
+                            phase = currentPhaseHeading
+                            taskTitle = remainingPositional[0]
+                        }
+
+                        if (taskTitle.isNotBlank()) {
+                            val normalizedTime = normalizeTime(timeStr)
+                            val timeParts = normalizedTime.split(":")
+                            val curMin = (timeParts.getOrNull(0)?.toIntOrNull() ?: 0) * 60 + (timeParts.getOrNull(1)?.toIntOrNull() ?: 0)
+                            if (prevTimeMinutes >= 20 * 60 && curMin <= 6 * 60 && dayOffset == 0 && overnightDayAdded == 0) {
+                                overnightDayAdded = 1
+                            }
+                            if (overnightDayAdded > 0 && dayOffset == 0) {
+                                dayOffset += overnightDayAdded
+                            }
+                            prevTimeMinutes = curMin
+
+                            if (dayOffset > maxOffset) maxOffset = dayOffset
+                            if (phase.isNotBlank()) currentPhaseHeading = phase
+
+                            tasksList.add(
+                                AiRoadmapTaskStep(
+                                    dayOffset = dayOffset,
+                                    scheduledTime = normalizedTime,
+                                    phase = phase.ifBlank { currentPhaseHeading },
+                                    title = taskTitle,
+                                    instruction = instrParts.joinToString(". "),
+                                    priority = priority,
+                                    hasLoudAlarm = hasLoudAlarm,
+                                    timezone = taskTimezone
+                                )
+                            )
+                            continue
+                        }
+                    }
+                }
+            }
+
+            // 2. Trường hợp AI ngoài viết dạng câu văn tự nhiên (không có dấu "|"):
+            // VD: "- Ngày 1 (07:30): Làm đất và gieo hạt - Cày bừa tơi xốp"
+            val dMatch = dayNumRegex.find(cleanLine)
+            val tMatch = timeRegex.find(cleanLine)
+            if (dMatch != null || (tMatch != null && (cleanLine.startsWith("-") || cleanLine.startsWith("•") || cleanLine.startsWith("*") || """^\d+\.""".toRegex().containsMatchIn(cleanLine)))) {
+                var dayOffset = if (dMatch != null) {
+                    maxOf(0, (dMatch.groupValues[1].toIntOrNull() ?: 1) - 1)
+                } else {
+                    maxOffset
+                }
+                val normalizedTime = if (tMatch != null) normalizeTime(normalizeVietnameseTimeMatch(tMatch.groupValues[1])) else "08:00"
+
+                var body = cleanLine
+                    .trimStart('-', '•', '*', ' ')
+                    .replace("""^\d+\.""".toRegex(), "")
+                if (dMatch != null) body = body.replace(dMatch.value, "")
+                if (tMatch != null) body = body.replace(tMatch.value, "")
+                body = body.trim(' ', '-', ':', '(', ')', '[', ']', ',', ';')
+
+                if (body.isNotBlank()) {
+                    val parts = body.split(" - ", " : ", ": ").map { it.trim() }.filter { it.isNotBlank() }
+                    val taskTitle = parts.firstOrNull() ?: body
+                    val instr = if (parts.size > 1) parts.drop(1).joinToString(" - ") else ""
+                    val hasLoudAlarm = lower.contains("chuông to") || lower.contains("báo thức to") || lower.contains("báo thức lớn")
+                    val priority = if (lower.contains("ưu tiên cao") || lower.contains("quan trọng")) "Cao" else "Bình thường"
+
+                    val timeParts = normalizedTime.split(":")
+                    val curMin = (timeParts.getOrNull(0)?.toIntOrNull() ?: 0) * 60 + (timeParts.getOrNull(1)?.toIntOrNull() ?: 0)
+                    if (prevTimeMinutes >= 20 * 60 && curMin <= 6 * 60 && dayOffset == 0 && overnightDayAdded == 0) {
+                        overnightDayAdded = 1
+                    }
+                    if (overnightDayAdded > 0 && dayOffset == 0) {
+                        dayOffset += overnightDayAdded
+                    }
+                    prevTimeMinutes = curMin
+                    if (dayOffset > maxOffset) maxOffset = dayOffset
+
+                    tasksList.add(
+                        AiRoadmapTaskStep(
+                            dayOffset = dayOffset,
+                            scheduledTime = normalizedTime,
+                            phase = currentPhaseHeading,
+                            title = taskTitle,
+                            instruction = instr,
+                            priority = priority,
+                            hasLoudAlarm = hasLoudAlarm,
+                            timezone = timezone
+                        )
+                    )
+                }
+            }
+        }
+
+        if (tasksList.isEmpty()) return null
+
+        tasksList.sortBy { it.dayOffset }
+        val isShortOrEvent = planType == "SHORT_EVENT" || (maxOffset <= 1 && totalDays >= 30)
+        if (isShortOrEvent || totalDays <= 0) {
+            totalDays = maxOffset + 1
+        }
+
+        val finalTitle = title.ifBlank { "Lộ trình từ AI ngoài" }
+        return AiRoadmapPlan(
+            title = finalTitle,
+            category = category,
+            icon = icon.ifBlank { "🌱" },
+            totalDays = totalDays,
+            description = description.ifBlank { "Lộ trình được nhập từ câu trả lời tiếng Việt" },
+            tasks = tasksList,
+            planType = planType,
+            eventDate = eventDate,
+            eventTime = eventTime,
+            timezone = timezone
+        )
     }
 }
 

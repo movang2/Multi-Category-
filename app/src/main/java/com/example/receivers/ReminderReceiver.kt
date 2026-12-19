@@ -186,6 +186,39 @@ class ReminderReceiver : BroadcastReceiver() {
                 return
             }
 
+            if (intent.action == ACTION_SLEEP_LOCK_EXECUTE) {
+                com.example.utils.SleepLockTimerManager.executeLockAndCloseApps(context)
+                return
+            }
+
+            if (intent.action == ACTION_SLEEP_LOCK_CANCEL) {
+                com.example.utils.SleepLockTimerManager.cancelTimer(context)
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    Toast.makeText(context, "Đã tắt hẹn giờ đi ngủ hôm nay", Toast.LENGTH_SHORT).show()
+                }
+                return
+            }
+
+            if (intent.action == ACTION_SLEEP_LOCK_DELAY) {
+                val delayMinutes = intent.getIntExtra(EXTRA_DELAY_MINUTES, 5).coerceIn(1, 240)
+                val updated = com.example.utils.SleepLockTimerManager.delayByMinutes(context, delayMinutes)
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    Toast.makeText(
+                        context,
+                        "🌙 Đã trì hoãn thêm $delayMinutes phút (khóa lúc ${com.example.utils.SleepLockTimerManager.formatTimeHHmm(updated.targetLockTimeMs)})",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                return
+            }
+
+            if (intent.action == ACTION_SLEEP_LOCK_PRE_WARNING) {
+                val state = com.example.utils.SleepLockTimerManager.getState(context)
+                if (!state.isActive) return
+                showSleepLockPreWarningNotificationAndPopup(context, state)
+                return
+            }
+
             val isShiftRotationCheck = intent.getBooleanExtra("IS_SHIFT_ROTATION_CHECK", false)
             if (isShiftRotationCheck) {
                 CoroutineScope(Dispatchers.IO).launch {
@@ -203,36 +236,43 @@ class ReminderReceiver : BroadcastReceiver() {
             val isRoadmapTask = intent.getBooleanExtra("IS_ROADMAP_TASK", false)
             val isQuickNote = intent.getBooleanExtra("IS_QUICK_NOTE", false)
 
+            var activeQuickNote: com.example.data.QuickNote? = null
             if (isQuickNote) {
                 val qnId = intent.getStringExtra("NOTE_ID")
                 if (qnId != null) {
                     try {
-                        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                        val qn = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
                             val db = com.example.data.AppDatabase.getDatabase(context)
-                            val qn = db.quickNoteDao().getQuickNoteById(qnId)
-                            if (qn != null) {
-                                db.quickNoteDao().insertQuickNote(qn.copy(isNotificationTriggered = true))
+                            val found = db.quickNoteDao().getQuickNoteById(qnId)
+                            if (found != null && found.hasNotification) {
+                                db.quickNoteDao().insertQuickNote(found.copy(isNotificationTriggered = true))
                                 com.example.utils.QuickNoteAlarmHelper.updateWidget(context)
                             }
+                            found
                         }
+                        if (qn == null || !qn.hasNotification) {
+                            return
+                        }
+                        activeQuickNote = qn
                     } catch (e: Exception) {
                         e.printStackTrace()
                     }
                 }
             }
 
+            var activeRoadmapTask: com.example.data.RoadmapTask? = null
             if (isRoadmapTask) {
                 val taskId = intent.getStringExtra("NOTE_ID")
                 if (taskId != null) {
                     try {
-                        val isDone = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                        val rt = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
                             val db = com.example.data.AppDatabase.getDatabase(context)
-                            val task = db.roadmapDao().getTaskById(taskId)
-                            task == null || task.isCompleted
+                            db.roadmapDao().getTaskById(taskId)
                         }
-                        if (isDone) {
+                        if (rt == null || rt.isCompleted || !rt.hasReminder) {
                             return
                         }
+                        activeRoadmapTask = rt
                     } catch (e: Exception) {
                         e.printStackTrace()
                     }
@@ -282,12 +322,46 @@ class ReminderReceiver : BroadcastReceiver() {
                         e.printStackTrace()
                     }
                 }
+
+                val effActiveDays = activeDbTask?.activeDaysOfWeek ?: intent.getStringExtra("ACTIVE_DAYS") ?: ""
+                val isPreWarningCheck = intent.getBooleanExtra(IS_AUTOMATION_PRE_WARNING, false)
+                val checkTimeMs = if (isPreWarningCheck) System.currentTimeMillis() + 65_000L else System.currentTimeMillis()
+                if (!com.example.utils.ShiftAlarmHelper.isTaskAllowedOnDate(effActiveDays, checkTimeMs)) {
+                    // Hôm nay không thuộc các thứ trong tuần được chọn -> Không phát thông báo, dời sang ngày hợp lệ tiếp theo
+                    val taskForNext = activeDbTask ?: com.example.data.ShiftTask(
+                        id = taskId ?: System.currentTimeMillis().toString(),
+                        stationId = activeDbStation?.id ?: stationId ?: "",
+                        timeScheduled = intent.getStringExtra("TIME_SCHEDULED") ?: "",
+                        title = intent.getStringExtra("TASK_TITLE") ?: "",
+                        instruction = intent.getStringExtra("TASK_INSTRUCTION") ?: "",
+                        hasLoudAlarm = hasLoudAlarm,
+                        actionType = actionType,
+                        targetPackageName = targetPackageName,
+                        targetAppName = targetAppName,
+                        activeDaysOfWeek = effActiveDays
+                    )
+                    if (taskForNext.timeScheduled.isNotBlank()) {
+                        com.example.utils.ShiftAlarmHelper.scheduleShiftTaskAlarm(
+                            context = context,
+                            task = taskForNext,
+                            stationName = activeDbStation?.name ?: intent.getStringExtra("STATION_NAME") ?: "",
+                            forceTomorrow = true
+                        )
+                    }
+                    return
+                }
             }
 
             val effActionType = if (isShiftTask && activeDbTask != null) activeDbTask!!.actionType.ifBlank { actionType } else actionType
             val effTargetPackage = if (isShiftTask && activeDbTask != null) activeDbTask!!.targetPackageName.ifBlank { targetPackageName } else targetPackageName
             val effTargetAppName = if (isShiftTask && activeDbTask != null) activeDbTask!!.targetAppName.ifBlank { targetAppName } else targetAppName
-            val effHasLoudAlarm = if (isShiftTask && activeDbTask != null) activeDbTask!!.hasLoudAlarm else hasLoudAlarm
+            val effActiveDays = if (isShiftTask) (activeDbTask?.activeDaysOfWeek ?: intent.getStringExtra("ACTIVE_DAYS") ?: "") else ""
+            val effHasLoudAlarm = when {
+                isShiftTask && activeDbTask != null -> activeDbTask!!.hasLoudAlarm
+                isRoadmapTask && activeRoadmapTask != null -> activeRoadmapTask!!.hasLoudAlarm
+                isQuickNote && activeQuickNote != null -> activeQuickNote!!.hasLoudAlarm
+                else -> hasLoudAlarm
+            }
 
             val isAutomationPreWarning = intent.getBooleanExtra(IS_AUTOMATION_PRE_WARNING, false)
             val noteId = intent.getStringExtra("NOTE_ID") ?: System.currentTimeMillis().toString()
@@ -303,7 +377,11 @@ class ReminderReceiver : BroadcastReceiver() {
             }
             prefs.edit().putLong(guardKey, currentTs).apply()
 
-            val rawNoteText = intent.getStringExtra("NOTE_TEXT") ?: "Có công việc cần thực hiện!"
+            val rawNoteText = if (isQuickNote && activeQuickNote != null) {
+                activeQuickNote!!.text
+            } else {
+                intent.getStringExtra("NOTE_TEXT") ?: "Có công việc cần thực hiện!"
+            }
             val categoryName = intent.getStringExtra("CATEGORY_NAME") ?: "Nhắc nhở công việc & Ca làm"
 
             val effTaskTitle = cleanNotificationText(
@@ -402,12 +480,19 @@ class ReminderReceiver : BroadcastReceiver() {
                 )
                 val cancelLabel = "Hủy lần này"
 
+                val preStationId = activeDbTask?.stationId ?: intent.getStringExtra("STATION_ID") ?: ""
                 val openAppIntent = Intent(context, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra(com.example.utils.NotificationLaunchRouter.EXTRA_TARGET_TYPE, com.example.utils.NotificationLaunchRouter.TYPE_SHIFT_TASK)
+                    putExtra(com.example.utils.NotificationLaunchRouter.EXTRA_ITEM_ID, noteId)
+                    putExtra(com.example.utils.NotificationLaunchRouter.EXTRA_IS_SHIFT_TASK, true)
+                    if (preStationId.isNotBlank()) {
+                        putExtra(com.example.utils.NotificationLaunchRouter.EXTRA_STATION_ID, preStationId)
+                    }
                 }
                 val contentPendingIntent = PendingIntent.getActivity(
                     context,
-                    noteId.hashCode(),
+                    (noteId + "_pre_open").hashCode(),
                     openAppIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
@@ -463,7 +548,8 @@ class ReminderReceiver : BroadcastReceiver() {
                         hasLoudAlarm = effHasLoudAlarm,
                         actionType = effActionType,
                         targetPackageName = effTargetPackage,
-                        targetAppName = effTargetAppName
+                        targetAppName = effTargetAppName,
+                        activeDaysOfWeek = effActiveDays
                     )
                     com.example.utils.ShiftAlarmHelper.scheduleShiftTaskAlarm(
                         context = context,
@@ -523,7 +609,8 @@ class ReminderReceiver : BroadcastReceiver() {
                         hasLoudAlarm = effHasLoudAlarm,
                         actionType = effActionType,
                         targetPackageName = effTargetPackage,
-                        targetAppName = effTargetAppName
+                        targetAppName = effTargetAppName,
+                        activeDaysOfWeek = effActiveDays
                     )
                     com.example.utils.ShiftAlarmHelper.scheduleShiftTaskAlarm(
                         context = context,
@@ -564,7 +651,8 @@ class ReminderReceiver : BroadcastReceiver() {
                         hasLoudAlarm = effHasLoudAlarm,
                         actionType = effActionType,
                         targetPackageName = effTargetPackage,
-                        targetAppName = effTargetAppName
+                        targetAppName = effTargetAppName,
+                        activeDaysOfWeek = effActiveDays
                     )
                     com.example.utils.ShiftAlarmHelper.scheduleShiftTaskAlarm(
                         context = context,
@@ -757,18 +845,39 @@ class ReminderReceiver : BroadcastReceiver() {
                 notificationManager.createNotificationChannel(channel)
             }
 
-            // Action when notification clicked -> Open MainActivity or Target App
+            // Action when notification clicked -> Open MainActivity (exact editor) or Target App
+            val effStationIdForLaunch = activeDbTask?.stationId ?: intent.getStringExtra("STATION_ID") ?: ""
+            val effRoadmapIdForLaunch = activeRoadmapTask?.roadmapId ?: intent.getStringExtra("ROADMAP_ID") ?: ""
+            val launchTargetType = when {
+                isShiftTask -> com.example.utils.NotificationLaunchRouter.TYPE_SHIFT_TASK
+                isRoadmapTask -> com.example.utils.NotificationLaunchRouter.TYPE_ROADMAP_TASK
+                isQuickNote -> com.example.utils.NotificationLaunchRouter.TYPE_QUICK_NOTE
+                else -> com.example.utils.NotificationLaunchRouter.TYPE_NOTE
+            }
             val openAppIntent = Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-                putExtra("LAUNCH_NOTE_ID", noteId)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(com.example.utils.NotificationLaunchRouter.EXTRA_TARGET_TYPE, launchTargetType)
+                putExtra(com.example.utils.NotificationLaunchRouter.EXTRA_ITEM_ID, noteId)
+                if (isShiftTask) {
+                    putExtra(com.example.utils.NotificationLaunchRouter.EXTRA_IS_SHIFT_TASK, true)
+                    if (effStationIdForLaunch.isNotBlank()) {
+                        putExtra(com.example.utils.NotificationLaunchRouter.EXTRA_STATION_ID, effStationIdForLaunch)
+                    }
+                }
+                if (isRoadmapTask) {
+                    putExtra(com.example.utils.NotificationLaunchRouter.EXTRA_IS_ROADMAP_TASK, true)
+                    if (effRoadmapIdForLaunch.isNotBlank()) {
+                        putExtra(com.example.utils.NotificationLaunchRouter.EXTRA_ROADMAP_ID, effRoadmapIdForLaunch)
+                    }
+                }
                 if (isQuickNote) {
-                    putExtra("IS_QUICK_NOTE", true)
-                    putExtra("QUICK_NOTE_ID", noteId)
+                    putExtra(com.example.utils.NotificationLaunchRouter.EXTRA_IS_QUICK_NOTE, true)
+                    putExtra(com.example.utils.NotificationLaunchRouter.EXTRA_LEGACY_QUICK_ID, noteId)
                 }
             }
             val pendingIntent = PendingIntent.getActivity(
                 context,
-                noteId.hashCode(),
+                (noteId + "_main_open").hashCode(),
                 openAppIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
@@ -808,7 +917,7 @@ class ReminderReceiver : BroadcastReceiver() {
                         "Nhắc nhở ca làm"
                     }
                 }
-                isQuickNote -> "[GHI CHÚ NHANH] $effTaskTitle"
+                isQuickNote -> if (effHasLoudAlarm) "[CHUÔNG TO - GHI CHÚ NHANH] $effTaskTitle" else "[GHI CHÚ NHANH] $effTaskTitle"
                 isRoadmapTask -> cleanNotificationText(categoryName).ifBlank { "Lộ trình" }
                 else -> when (effActionType) {
                     "OPEN_APP" -> if (effTargetAppName.isNotBlank()) "Mở ${cleanNotificationText(effTargetAppName)}" else effTaskTitle
@@ -874,6 +983,13 @@ class ReminderReceiver : BroadcastReceiver() {
                     "Mở ${cleanNotificationText(effTargetAppName).ifBlank { "ứng dụng" }} ngay",
                     launchPendingIntent
                 )
+                if (isShiftTask || isRoadmapTask) {
+                    notificationBuilder.addAction(
+                        android.R.drawable.ic_menu_edit,
+                        "Chỉnh sửa việc",
+                        pendingIntent
+                    )
+                }
             }
 
             if (effActionType == "LOCK_SCREEN") {
@@ -930,6 +1046,8 @@ class ReminderReceiver : BroadcastReceiver() {
                 )
             }
 
+            val notifId = noteId.hashCode()
+
             if (effHasLoudAlarm) {
                 notificationBuilder.setSound(alarmSoundUri)
                 notificationBuilder.setVibrate(longArrayOf(0, 800, 400, 800, 400, 800, 400, 1000))
@@ -938,11 +1056,12 @@ class ReminderReceiver : BroadcastReceiver() {
                 // Dismiss alarm action button
                 val dismissIntent = Intent(context, ReminderReceiver::class.java).apply {
                     action = ACTION_DISMISS_ALARM
-                    putExtra("NOTIFICATION_ID", noteId.hashCode())
+                    putExtra("NOTIFICATION_ID", notifId)
+                    addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
                 }
                 val dismissPendingIntent = PendingIntent.getBroadcast(
                     context,
-                    noteId.hashCode() + 101,
+                    notifId + 101,
                     dismissIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
@@ -951,16 +1070,50 @@ class ReminderReceiver : BroadcastReceiver() {
                     "Tắt chuông",
                     dismissPendingIntent
                 )
-                notificationBuilder.setDeleteIntent(dismissPendingIntent)
 
-                // Phát chuông báo to độc lập bằng AlarmKlaxon qua STREAM_ALARM (đảm bảo kêu to ngay cả khi máy tắt tiếng/rung)
-                AlarmKlaxon.start(context, alarmSoundUri)
+                // Separate deleteIntent with foreground flag when user swipes/removes the notification
+                val swipeDeleteIntent = Intent(context, ReminderReceiver::class.java).apply {
+                    action = ACTION_DISMISS_ALARM
+                    putExtra("NOTIFICATION_ID", notifId)
+                    addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+                }
+                val swipeDeletePendingIntent = PendingIntent.getBroadcast(
+                    context,
+                    notifId + 102,
+                    swipeDeleteIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                notificationBuilder.setDeleteIntent(swipeDeletePendingIntent)
             } else {
                 notificationBuilder.setDefaults(NotificationCompat.DEFAULT_ALL)
                 notificationBuilder.setVibrate(longArrayOf(0, 500, 200, 500))
             }
 
-            notificationManager.notify(noteId.hashCode(), notificationBuilder.build())
+            notificationManager.notify(notifId, notificationBuilder.build())
+
+            if (effHasLoudAlarm) {
+                // Phát chuông báo to độc lập bằng AlarmKlaxon qua STREAM_ALARM và theo dõi thông báo để tắt ngay khi vuốt bỏ
+                AlarmKlaxon.start(context, alarmSoundUri, trackedNotificationId = notifId)
+            }
+
+            if (isRoadmapTask) {
+                val roadmapTaskToComplete = activeRoadmapTask
+                if (roadmapTaskToComplete != null && !roadmapTaskToComplete.isCompleted) {
+                    kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                        try {
+                            val db = com.example.data.AppDatabase.getDatabase(context)
+                            db.roadmapDao().updateTask(
+                                roadmapTaskToComplete.copy(
+                                    isCompleted = true,
+                                    completedAt = System.currentTimeMillis()
+                                )
+                            )
+                        } catch (e: Exception) {
+                            e.printStackTrace()
+                        }
+                    }
+                }
+            }
 
             // Tự động lên lịch lại cho ca làm việc vào ngày mai (bao gồm cả báo trước 1 phút nếu có)
             val effTime = if (effTimeScheduled.isNotBlank()) effTimeScheduled else (intent.getStringExtra("TIME_SCHEDULED") ?: "")
@@ -975,7 +1128,8 @@ class ReminderReceiver : BroadcastReceiver() {
                     hasLoudAlarm = effHasLoudAlarm,
                     actionType = effActionType,
                     targetPackageName = effTargetPackage,
-                    targetAppName = effTargetAppName
+                    targetAppName = effTargetAppName,
+                    activeDaysOfWeek = effActiveDays
                 )
                 com.example.utils.ShiftAlarmHelper.scheduleShiftTaskAlarm(
                     context = context,
@@ -995,6 +1149,110 @@ class ReminderReceiver : BroadcastReceiver() {
         const val ACTION_EXECUTE_AUTOMATION_NOW = "com.example.ACTION_EXECUTE_AUTOMATION_NOW"
         const val ACTION_CANCEL_AUTOMATION = "com.example.ACTION_CANCEL_AUTOMATION"
         const val IS_AUTOMATION_PRE_WARNING = "IS_AUTOMATION_PRE_WARNING"
+
+        const val ACTION_SLEEP_LOCK_PRE_WARNING = "com.example.ACTION_SLEEP_LOCK_PRE_WARNING"
+        const val ACTION_SLEEP_LOCK_DELAY = "com.example.ACTION_SLEEP_LOCK_DELAY"
+        const val ACTION_SLEEP_LOCK_EXECUTE = "com.example.ACTION_SLEEP_LOCK_EXECUTE"
+        const val ACTION_SLEEP_LOCK_CANCEL = "com.example.ACTION_SLEEP_LOCK_CANCEL"
+        const val EXTRA_DELAY_MINUTES = "EXTRA_DELAY_MINUTES"
+
+        private fun showSleepLockPreWarningNotificationAndPopup(
+            context: Context,
+            state: com.example.utils.SleepLockState
+        ) {
+            try {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                val channelId = com.example.utils.SleepLockTimerManager.SLEEP_WARNING_CHANNEL_ID
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm != null) {
+                    val channel = NotificationChannel(
+                        channelId,
+                        "Cảnh báo khóa màn hình đi ngủ",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        description = "Cảnh báo trước khi khóa màn hình đi ngủ để bạn kịp nhập số phút trì hoãn"
+                        enableLights(true)
+                        enableVibration(true)
+                        vibrationPattern = longArrayOf(0, 350, 200, 350)
+                    }
+                    nm.createNotificationChannel(channel)
+                }
+
+                val targetTimeFormatted = com.example.utils.SleepLockTimerManager.formatTimeHHmm(state.targetLockTimeMs)
+                val remainingMs = (state.targetLockTimeMs - System.currentTimeMillis()).coerceAtLeast(30_000L)
+
+                val popupIntent = Intent(context, com.example.SleepLockActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra(com.example.SleepLockActivity.EXTRA_MODE, com.example.SleepLockActivity.MODE_DELAY_WARNING)
+                }
+                val popupPendingIntent = PendingIntent.getActivity(
+                    context,
+                    95020,
+                    popupIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+
+                val delay5Intent = Intent(context, ReminderReceiver::class.java).apply {
+                    action = ACTION_SLEEP_LOCK_DELAY
+                    putExtra(EXTRA_DELAY_MINUTES, 5)
+                    addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+                }
+                val delay5PendingIntent = PendingIntent.getBroadcast(
+                    context,
+                    95021,
+                    delay5Intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+
+                val delay10Intent = Intent(context, ReminderReceiver::class.java).apply {
+                    action = ACTION_SLEEP_LOCK_DELAY
+                    putExtra(EXTRA_DELAY_MINUTES, 10)
+                    addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+                }
+                val delay10PendingIntent = PendingIntent.getBroadcast(
+                    context,
+                    95022,
+                    delay10Intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+
+                val notification = NotificationCompat.Builder(context, channelId)
+                    .setSmallIcon(R.drawable.ic_notif_sleep)
+                    .setColor(0xFFF59E0B.toInt())
+                    .setContentTitle("Sắp khóa màn hình & Đi ngủ lúc $targetTimeFormatted")
+                    .setContentText("Chạm để nhập số phút trì hoãn, hoặc chọn +5 / +10 phút.")
+                    .setStyle(
+                        NotificationCompat.BigTextStyle().bigText(
+                            "Ứng dụng sẽ đóng về Home & khóa máy lúc $targetTimeFormatted. Chạm để nhập số phút muốn dùng thêm, tắt hôm nay hoặc khóa ngay."
+                        )
+                    )
+                    .setPriority(NotificationCompat.PRIORITY_MAX)
+                    .setCategory(NotificationCompat.CATEGORY_ALARM)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setContentIntent(popupPendingIntent)
+                    .setFullScreenIntent(popupPendingIntent, true)
+                    .setAutoCancel(false)
+                    .setOngoing(true)
+                    .setTimeoutAfter(remainingMs + 10_000L)
+                    .addAction(android.R.drawable.ic_menu_add, "+5 phút", delay5PendingIntent)
+                    .addAction(android.R.drawable.ic_menu_add, "+10 phút", delay10PendingIntent)
+                    .addAction(android.R.drawable.ic_menu_edit, "Nhập phút hoãn", popupPendingIntent)
+                    .build()
+
+                nm?.notify(com.example.utils.SleepLockTimerManager.SLEEP_WARNING_NOTIF_ID, notification)
+
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)) {
+                    try {
+                        context.startActivity(popupIntent)
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                    }
+                }
+            } catch (e: Throwable) {
+                e.printStackTrace()
+            }
+        }
 
         fun isEmulator(): Boolean {
             return (Build.FINGERPRINT.startsWith("generic")
@@ -1090,11 +1348,24 @@ class ReminderReceiver : BroadcastReceiver() {
                 val dismissIntent = Intent(context, ReminderReceiver::class.java).apply {
                     action = ACTION_DISMISS_ALARM
                     putExtra("NOTIFICATION_ID", notifId)
+                    addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
                 }
                 val dismissPendingIntent = PendingIntent.getBroadcast(
                     context,
                     notifId + 101,
                     dismissIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+
+                val swipeDeleteIntent = Intent(context, ReminderReceiver::class.java).apply {
+                    action = ACTION_DISMISS_ALARM
+                    putExtra("NOTIFICATION_ID", notifId)
+                    addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+                }
+                val swipeDeletePendingIntent = PendingIntent.getBroadcast(
+                    context,
+                    notifId + 102,
+                    swipeDeleteIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
 
@@ -1128,16 +1399,18 @@ class ReminderReceiver : BroadcastReceiver() {
                         dismissPendingIntent
                     )
                     // Tự động tắt chuông khi người dùng xóa / vuốt bỏ thông báo
-                    notificationBuilder.setDeleteIntent(dismissPendingIntent)
-
-                    // Phát chuông báo to trực tiếp
-                    AlarmKlaxon.start(context, alarmSoundUri)
+                    notificationBuilder.setDeleteIntent(swipeDeletePendingIntent)
                 } else {
                     notificationBuilder.setDefaults(NotificationCompat.DEFAULT_ALL)
                     notificationBuilder.setVibrate(longArrayOf(0, 500, 200, 500))
                 }
 
                 notificationManager.notify(notifId, notificationBuilder.build())
+
+                if (hasLoudAlarm) {
+                    // Phát chuông báo to trực tiếp và tự ngắt khi thông báo bị vuốt bỏ
+                    AlarmKlaxon.start(context, alarmSoundUri, trackedNotificationId = notifId)
+                }
             } catch (e: Throwable) {
                 e.printStackTrace()
             }

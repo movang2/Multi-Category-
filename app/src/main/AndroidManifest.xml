@@ -99,6 +99,8 @@
         <activity
             android:name=".QuickNoteWidgetActivity"
             android:exported="true"
+            android:taskAffinity="com.aistudio.multicategorynotes.quickwidget"
+            android:excludeFromRecents="true"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.Translucent" />
 
@@ -112,6 +114,36 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_quick_note_info" />
         </receiver>
+
+        <!-- Standalone Quick Settings Sleep Lock Tile & Translucent Popup -->
+        <activity
+            android:name=".SleepLockActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:taskAffinity="com.aistudio.multicategorynotes.sleeplock"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.Translucent">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".SleepLockTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_notif_sleep"
+            android:label="@string/sleep_lock_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
+        </service>
 
         <provider
             android:name="androidx.core.content.FileProvider"

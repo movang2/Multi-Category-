@@ -8,8 +8,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,6 +31,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -103,14 +107,45 @@ fun ShiftManagementView(
     var showRotationDialog by remember { mutableStateOf(false) }
     var showRescheduleDialog by remember { mutableStateOf(false) }
     var showStartShiftAlignDialog by remember { mutableStateOf(false) }
+    var showMergeStationsDialog by remember { mutableStateOf(false) }
+    var mergeInitialSourceStationId by remember { mutableStateOf<String?>(null) }
     var viewingStationId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showHiddenShiftsSheet by rememberSaveable { mutableStateOf(false) }
+    val targetShiftTaskLaunch by viewModel.targetShiftTaskLaunch.collectAsStateWithLifecycle()
+    var pendingScrollShiftTaskId by remember { mutableStateOf<String?>(null) }
+    val taskListState = rememberLazyListState()
+
+    // Mở chính xác công việc & vị trí ca khi người dùng nhấp vào thông báo
+    LaunchedEffect(targetShiftTaskLaunch, allShiftTasks, stations) {
+        val launch = targetShiftTaskLaunch ?: return@LaunchedEffect
+        val (stationId, taskId) = launch
+        val targetTask = allShiftTasks.find { it.id == taskId }
+        if (targetTask != null) {
+            val resolvedStationId = targetTask.stationId.ifBlank { stationId ?: "" }
+            if (resolvedStationId.isNotBlank()) {
+                viewModel.selectStation(resolvedStationId, context)
+                viewingStationId = resolvedStationId
+                showHiddenShiftsSheet = false
+            }
+            pendingScrollShiftTaskId = targetTask.id
+            taskToEdit = targetTask
+            showAddTaskDialog = true
+            viewModel.setTargetShiftTaskLaunch(null, null)
+        } else if (allShiftTasks.isNotEmpty() && !stationId.isNullOrBlank() && stations.any { it.id == stationId }) {
+            viewModel.selectStation(stationId, context)
+            viewingStationId = stationId
+            showHiddenShiftsSheet = false
+            viewModel.setTargetShiftTaskLaunch(null, null)
+        }
+    }
 
     // Tự động chọn ca làm việc đang được bắt đầu (nếu có) khi người dùng mở màn hình
-    LaunchedEffect(startedStationIds, stations) {
-        if (startedStationIds.isNotEmpty()) {
+    LaunchedEffect(startedStationIds, stations, targetShiftTaskLaunch) {
+        if (startedStationIds.isNotEmpty() && targetShiftTaskLaunch == null) {
             val currentId = selectedStation?.id
             if (currentId == null || !startedStationIds.contains(currentId)) {
-                val activeStation = stations.firstOrNull { startedStationIds.contains(it.id) }
+                val activeStation = stations.firstOrNull { it.isActive && startedStationIds.contains(it.id) }
+                    ?: stations.firstOrNull { startedStationIds.contains(it.id) }
                 if (activeStation != null) {
                     viewModel.selectStation(activeStation.id)
                 }
@@ -134,9 +169,15 @@ fun ShiftManagementView(
     // Chế độ ưu tiên công việc gần giờ hiện tại lên đầu (mặc định Bật)
     var prioritizeNearCurrentTime by remember { mutableStateOf(true) }
 
-    // Sắp xếp ca làm: đưa ca đang bắt đầu (chạy) lên đầu danh sách tab
+    // Sắp xếp ca làm: đưa ca đang bắt đầu (chạy) lên đầu danh sách
     val sortedStations = remember(stations, startedStationIds) {
         stations.sortedByDescending { startedStationIds.contains(it.id) }
+    }
+    val visibleStations = remember(sortedStations) {
+        sortedStations.filter { it.isActive }
+    }
+    val hiddenStations = remember(sortedStations) {
+        sortedStations.filter { !it.isActive }
     }
 
     // Hàm tính chênh lệch phút vòng xoay 24h giữa giờ tác vụ và giờ hiện tại
@@ -170,6 +211,61 @@ fun ShiftManagementView(
 
     val viewingStation = viewingStationId?.let { id -> stations.find { it.id == id } }
 
+    fun handleHideStation(targetStation: ShiftStation) {
+        val wasRunning = startedStationIds.contains(targetStation.id)
+        viewModel.hideShiftStation(context, targetStation)
+        if (viewingStationId == targetStation.id) {
+            viewingStationId = null
+        }
+        Toast.makeText(
+            context,
+            if (wasRunning) "Đã kết thúc ca, tắt chuông và đưa '${targetStation.name}' vào kho ẩn"
+            else "Đã ẩn '${targetStation.name}' vào Kho ca làm đã ẩn",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    fun handleUnhideStation(targetStation: ShiftStation, startNow: Boolean) {
+        if (!startNow) {
+            viewModel.unhideShiftStation(context, targetStation, startShiftImmediately = false)
+            showHiddenShiftsSheet = false
+            viewingStationId = null
+            Toast.makeText(
+                context,
+                "Đã hiện '${targetStation.name}' ra danh sách chính",
+                Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            val stationTasks = allShiftTasks.filter { it.stationId == targetStation.id }.sortedBy { it.timeScheduled }
+            val firstTask = stationTasks.firstOrNull()
+            val isFirstTaskPassed = firstTask?.let {
+                val parsed = viewModel.parseHourMinute(it.timeScheduled)
+                if (parsed != null) {
+                    val cal = Calendar.getInstance()
+                    val curMinutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+                    val taskMinutes = parsed.first * 60 + parsed.second
+                    (curMinutes - taskMinutes) > 3
+                } else false
+            } ?: false
+
+            if (isFirstTaskPassed) {
+                viewModel.unhideShiftStation(context, targetStation, startShiftImmediately = false)
+                showHiddenShiftsSheet = false
+                viewingStationId = targetStation.id
+                showStartShiftAlignDialog = true
+            } else {
+                checkAndRequestNotificationPermission()
+                viewModel.unhideShiftStation(context, targetStation, startShiftImmediately = true)
+                showHiddenShiftsSheet = false
+                Toast.makeText(
+                    context,
+                    "Đã hiện & BẮT ĐẦU CA '${targetStation.name}'!",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
     fun handleStartOrEndShift(targetStation: ShiftStation) {
         val isStarted = startedStationIds.contains(targetStation.id)
         if (isStarted) {
@@ -199,12 +295,44 @@ fun ShiftManagementView(
         }
     }
 
-    if (viewingStation == null) {
+    if (viewingStation == null && showHiddenShiftsSheet) {
         // ==================================================
-        // 1. MÀN HÌNH CHÍNH: DANH SÁCH TÊN CA Ở VỊ TRÍ THÂN TRANG
+        // 1B. KHO CA LÀM ĐÃ ẨN: DANH SÁCH TÊN CA ĐÃ ẨN
+        // ==================================================
+        BackHandler {
+            showHiddenShiftsSheet = false
+        }
+
+        HiddenShiftsListView(
+            hiddenStations = hiddenStations,
+            allShiftTasks = allShiftTasks,
+            onBack = { showHiddenShiftsSheet = false },
+            onSelectHiddenStation = { station ->
+                viewModel.selectStation(station.id, context)
+                viewingStationId = station.id
+            },
+            onUnhideOnly = { station -> handleUnhideStation(station, startNow = false) },
+            onUnhideAndStart = { station -> handleUnhideStation(station, startNow = true) },
+            onEditStation = { station ->
+                stationToEdit = station
+                showAddStationDialog = true
+            },
+            onAddNewHiddenStation = {
+                stationToEdit = null
+                showAddStationDialog = true
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .background(DarkBg)
+        )
+    } else if (viewingStation == null) {
+        // ==================================================
+        // 1. MÀN HÌNH CHÍNH: DANH SÁCH TÊN CA ĐANG HIỂN THỊ
         // ==================================================
         ShiftMasterListView(
-            stations = sortedStations,
+            stations = visibleStations,
+            hiddenStationsCount = hiddenStations.size,
             allShiftTasks = allShiftTasks,
             startedStationIds = startedStationIds,
             shiftRotationConfig = shiftRotationConfig,
@@ -215,6 +343,9 @@ fun ShiftManagementView(
             onStartOrEndShift = { station ->
                 handleStartOrEndShift(station)
             },
+            onHideStation = { station ->
+                handleHideStation(station)
+            },
             onEditStation = { station ->
                 stationToEdit = station
                 showAddStationDialog = true
@@ -223,8 +354,15 @@ fun ShiftManagementView(
                 stationToEdit = null
                 showAddStationDialog = true
             },
+            onOpenHiddenShifts = {
+                showHiddenShiftsSheet = true
+            },
             onOpenRotationDialog = { showRotationDialog = true },
             onOpenAiPlannerDialog = { showAiPlannerDialog = true },
+            onOpenMergeDialog = {
+                mergeInitialSourceStationId = null
+                showMergeStationsDialog = true
+            },
             onTestNotification = {
                 checkAndRequestNotificationPermission()
                 viewModel.triggerTestNotification(
@@ -328,25 +466,100 @@ fun ShiftManagementView(
 
                         Spacer(modifier = Modifier.width(8.dp))
 
-                        Button(
-                            onClick = { handleStartOrEndShift(viewingStation) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isCurrentStationStarted) Color(0xFFDC2626) else StartShiftBtnBg,
-                                contentColor = if (isCurrentStationStarted) Color.White else StartShiftBtnText
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.height(34.dp)
-                        ) {
-                            Text(
-                                text = if (isCurrentStationStarted) "KẾT THÚC" else "BẮT ĐẦU CA",
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 12.sp
-                            )
+                        if (viewingStation.isActive) {
+                            Button(
+                                onClick = { handleStartOrEndShift(viewingStation) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isCurrentStationStarted) Color(0xFFDC2626) else StartShiftBtnBg,
+                                    contentColor = if (isCurrentStationStarted) Color.White else StartShiftBtnText
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Text(
+                                    text = if (isCurrentStationStarted) "KẾT THÚC" else "BẮT ĐẦU CA",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0xFF334155),
+                                border = BorderStroke(1.dp, Color(0xFF64748B))
+                            ) {
+                                Text(
+                                    text = "📦 Đang ẩn",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFE2E8F0),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                     }
 
-                    if (tasks.isNotEmpty()) {
+                    // Banner thao tác kéo ca ra khi đang xem chi tiết một ca nằm trong Kho ẩn
+                    if (!viewingStation.isActive) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFF1E293B),
+                            border = BorderStroke(1.dp, ShiftLightBlue.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                Text(
+                                    text = "📦 Ca làm này đang được cất trong Kho đã ẩn (chuông đang tắt)",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFFCBD5E1)
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { handleUnhideStation(viewingStation, startNow = false) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, ShiftLightBlue.copy(alpha = 0.6f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ShiftLightBlue),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(40.dp)
+                                            .testTag("detail_unhide_station_button")
+                                    ) {
+                                        Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text("Hiện ra", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+
+                                    Button(
+                                        onClick = { handleUnhideStation(viewingStation, startNow = true) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = StartShiftBtnBg,
+                                            contentColor = StartShiftBtnText
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .weight(1.25f)
+                                            .height(40.dp)
+                                            .testTag("detail_unhide_start_station_button")
+                                    ) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Hiện & Bắt đầu ca", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (tasks.isNotEmpty() || stations.size >= 2 || viewingStation.isActive) {
                         Spacer(modifier = Modifier.height(6.dp))
                         HorizontalDivider(color = DarkBorder.copy(alpha = 0.4f))
                         Spacer(modifier = Modifier.height(6.dp))
@@ -363,48 +576,89 @@ fun ShiftManagementView(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
-                                        val curNow = timeFormat.format(Calendar.getInstance().time)
-                                        viewModel.rescheduleStationTasks(context, viewingStation.id, curNow, resetCompleted = true)
-                                        Toast.makeText(context, "Đã dời mốc bắt đầu từ BÂY GIỜ ($curNow)!", Toast.LENGTH_SHORT).show()
-                                    },
-                                    shape = RoundedCornerShape(16.dp),
-                                    border = BorderStroke(1.dp, DarkBorder),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                    modifier = Modifier.height(28.dp)
-                                ) {
-                                    Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(12.dp), tint = Color(0xFFFBBF24))
-                                    Spacer(modifier = Modifier.width(3.dp))
-                                    Text("⚡ Giờ hiện tại", fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                if (viewingStation.isActive) {
+                                    OutlinedButton(
+                                        onClick = { handleHideStation(viewingStation) },
+                                        shape = RoundedCornerShape(16.dp),
+                                        border = BorderStroke(1.dp, DarkBorder),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextSecondary),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier
+                                            .height(28.dp)
+                                            .testTag("detail_hide_station_button")
+                                    ) {
+                                        Icon(Icons.Default.VisibilityOff, contentDescription = null, modifier = Modifier.size(12.dp))
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text("Ẩn ca", fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                    }
                                 }
 
-                                OutlinedButton(
-                                    onClick = { showRescheduleDialog = true },
-                                    shape = RoundedCornerShape(16.dp),
-                                    border = BorderStroke(1.dp, DarkBorder),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                    modifier = Modifier
-                                        .height(28.dp)
-                                        .testTag("reschedule_shift_button")
-                                ) {
-                                    Icon(Icons.Default.Update, contentDescription = null, modifier = Modifier.size(12.dp), tint = ShiftLightBlue)
-                                    Spacer(modifier = Modifier.width(3.dp))
-                                    Text("◷ Dời mốc giờ", fontSize = 11.sp)
+                                if (tasks.isNotEmpty()) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
+                                            val curNow = timeFormat.format(Calendar.getInstance().time)
+                                            viewModel.rescheduleStationTasks(context, viewingStation.id, curNow, resetCompleted = true)
+                                            Toast.makeText(context, "Đã dời mốc bắt đầu từ BÂY GIỜ ($curNow)!", Toast.LENGTH_SHORT).show()
+                                        },
+                                        shape = RoundedCornerShape(16.dp),
+                                        border = BorderStroke(1.dp, DarkBorder),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(28.dp)
+                                    ) {
+                                        Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(12.dp), tint = Color(0xFFFBBF24))
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text("⚡ Giờ hiện tại", fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                    }
+
+                                    OutlinedButton(
+                                        onClick = { showRescheduleDialog = true },
+                                        shape = RoundedCornerShape(16.dp),
+                                        border = BorderStroke(1.dp, DarkBorder),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier
+                                            .height(28.dp)
+                                            .testTag("reschedule_shift_button")
+                                    ) {
+                                        Icon(Icons.Default.Update, contentDescription = null, modifier = Modifier.size(12.dp), tint = ShiftLightBlue)
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text("◷ Dời mốc giờ", fontSize = 11.sp)
+                                    }
+                                }
+
+                                if (stations.size >= 2) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            mergeInitialSourceStationId = viewingStation.id
+                                            showMergeStationsDialog = true
+                                        },
+                                        shape = RoundedCornerShape(16.dp),
+                                        border = BorderStroke(1.dp, DarkBorder),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ShiftLightBlue),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier
+                                            .height(28.dp)
+                                            .testTag("detail_merge_shifts_button")
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.MergeType, contentDescription = null, modifier = Modifier.size(12.dp), tint = ShiftLightBlue)
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text("Gom ca", fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                    }
                                 }
                             }
 
-                            TextButton(
-                                onClick = { showAiPlannerDialog = true },
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                                modifier = Modifier.height(28.dp)
-                            ) {
-                                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(12.dp), tint = ShiftLightBlue)
-                                Spacer(modifier = Modifier.width(3.dp))
-                                Text("✨ Lập lịch AI", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = ShiftLightBlue)
+                            if (tasks.isNotEmpty()) {
+                                TextButton(
+                                    onClick = { showAiPlannerDialog = true },
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(28.dp)
+                                ) {
+                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(12.dp), tint = ShiftLightBlue)
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text("✨ Lập lịch AI", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = ShiftLightBlue)
+                                }
                             }
                         }
                     }
@@ -666,7 +920,27 @@ fun ShiftManagementView(
                     // LazyColumn bắt đầu BÊN DƯỚI thanh lịch trình,
                     // có contentPadding(bottom = 96.dp) để task cuối không bị che bởi FAB và Bottom Navigation!
                     // ==================================================
+                    LaunchedEffect(pendingScrollShiftTaskId, upcomingTasks, pastTasks, tasks, prioritizeNearCurrentTime) {
+                        val scrollId = pendingScrollShiftTaskId ?: return@LaunchedEffect
+                        val targetIndex = if (prioritizeNearCurrentTime) {
+                            val upIdx = upcomingTasks.indexOfFirst { it.id == scrollId }
+                            if (upIdx >= 0) {
+                                upIdx
+                            } else {
+                                val pastIdx = pastTasks.indexOfFirst { it.id == scrollId }
+                                if (pastIdx >= 0) upcomingTasks.size + 1 + pastIdx else -1
+                            }
+                        } else {
+                            tasks.indexOfFirst { it.id == scrollId }
+                        }
+                        if (targetIndex >= 0) {
+                            taskListState.scrollToItem(targetIndex)
+                            pendingScrollShiftTaskId = null
+                        }
+                    }
+
                     LazyColumn(
+                        state = taskListState,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
@@ -814,23 +1088,42 @@ fun ShiftManagementView(
 
     // --- DIALOG: Add/Edit Station ---
     if (showAddStationDialog) {
+        val defaultSaveToHidden = stationToEdit?.let { !it.isActive } ?: showHiddenShiftsSheet
         AddStationDialog(
             station = stationToEdit,
+            defaultSaveToHidden = defaultSaveToHidden,
             onDismiss = { showAddStationDialog = false },
-            onSave = { name, icon, desc, qr ->
+            onSave = { name, icon, desc, qr, saveToHidden ->
+                val editing = stationToEdit
+                val wasRunning = editing != null && startedStationIds.contains(editing.id)
                 viewModel.saveShiftStation(
-                    id = stationToEdit?.id,
+                    id = editing?.id,
                     name = name,
                     icon = icon,
                     description = desc,
-                    qrCode = qr
+                    qrCode = qr,
+                    isActive = !saveToHidden,
+                    context = context
                 )
+                if (saveToHidden && editing != null && viewingStationId == editing.id) {
+                    viewingStationId = null
+                }
                 showAddStationDialog = false
-                Toast.makeText(context, if (stationToEdit == null) "Đã thêm vị trí $name" else "Đã cập nhật vị trí $name", Toast.LENGTH_SHORT).show()
+                val msg = when {
+                    editing == null && saveToHidden -> "Đã tạo '$name' và lưu vào Kho ca làm đã ẩn"
+                    editing == null -> "Đã thêm vị trí $name"
+                    saveToHidden && wasRunning -> "Đã kết thúc ca, tắt chuông và đưa '$name' vào kho ẩn"
+                    saveToHidden -> "Đã cập nhật và cất '$name' vào kho ẩn"
+                    else -> "Đã cập nhật vị trí $name"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             },
             onDelete = stationToEdit?.let { stationToDelete ->
                 {
                     viewModel.deleteShiftStation(stationToDelete)
+                    if (viewingStationId == stationToDelete.id) {
+                        viewingStationId = null
+                    }
                     showAddStationDialog = false
                     Toast.makeText(context, "Đã xóa vị trí ${stationToDelete.name}", Toast.LENGTH_SHORT).show()
                 }
@@ -840,7 +1133,9 @@ fun ShiftManagementView(
 
     // --- DIALOG: Add/Edit Task ---
     if (showAddTaskDialog) {
-        val currentStation = selectedStation ?: stations.firstOrNull()
+        val currentStation = taskToEdit?.let { editing ->
+            stations.find { it.id == editing.stationId }
+        } ?: viewingStation ?: selectedStation ?: stations.firstOrNull()
         if (currentStation != null) {
             val editingTask = taskToEdit
             AddShiftTaskDialog(
@@ -851,7 +1146,7 @@ fun ShiftManagementView(
                     showAddTaskDialog = false
                     taskToEdit = null
                 },
-                onSave = { time, title, instruction, priority, reqConf, hasLoudAlarm, isHidden, actionType, targetPackageName, targetAppName ->
+                onSave = { time, title, instruction, priority, reqConf, hasLoudAlarm, isHidden, actionType, targetPackageName, targetAppName, activeDaysOfWeek ->
                     val timesCount = viewModel.parseMultipleTimes(time).size.coerceAtLeast(1)
                     viewModel.saveShiftTask(
                         context = context,
@@ -868,7 +1163,8 @@ fun ShiftManagementView(
                         isHidden = isHidden,
                         actionType = actionType,
                         targetPackageName = targetPackageName,
-                        targetAppName = targetAppName
+                        targetAppName = targetAppName,
+                        activeDaysOfWeek = activeDaysOfWeek
                     )
                     showAddTaskDialog = false
                     taskToEdit = null
@@ -925,6 +1221,35 @@ fun ShiftManagementView(
         ShiftRotationDialog(
             viewModel = viewModel,
             onDismiss = { showRotationDialog = false }
+        )
+    }
+
+    // --- DIALOG: Merge Shift Stations ("Gom ca") ---
+    if (showMergeStationsDialog && stations.size >= 2) {
+        MergeShiftStationsDialog(
+            stations = sortedStations,
+            allShiftTasks = allShiftTasks,
+            initialSourceStationId = mergeInitialSourceStationId,
+            onDismiss = { showMergeStationsDialog = false },
+            onConfirmMerge = { sourceId, targetId ->
+                showMergeStationsDialog = false
+                viewModel.mergeShiftStations(
+                    context = context,
+                    sourceStationId = sourceId,
+                    targetStationId = targetId
+                ) { outcome ->
+                    if (outcome != null) {
+                        if (viewingStationId == outcome.deletedStation.id) {
+                            viewingStationId = outcome.keptStation.id
+                        }
+                        Toast.makeText(
+                            context,
+                            "Đã gom ${outcome.movedTaskCount} việc vào ${outcome.keptStation.name} (${outcome.totalTaskCount} việc) và xóa ${outcome.deletedStation.name}!",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
         )
     }
 
@@ -1020,15 +1345,19 @@ fun ShiftManagementView(
 @Composable
 fun ShiftMasterListView(
     stations: List<ShiftStation>,
+    hiddenStationsCount: Int,
     allShiftTasks: List<ShiftTask>,
     startedStationIds: Set<String>,
     shiftRotationConfig: ShiftRotationConfig,
     onSelectStation: (ShiftStation) -> Unit,
     onStartOrEndShift: (ShiftStation) -> Unit,
+    onHideStation: (ShiftStation) -> Unit,
     onEditStation: (ShiftStation) -> Unit,
     onAddNewStation: () -> Unit,
+    onOpenHiddenShifts: () -> Unit,
     onOpenRotationDialog: () -> Unit,
     onOpenAiPlannerDialog: () -> Unit,
+    onOpenMergeDialog: () -> Unit,
     onTestNotification: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1112,6 +1441,25 @@ fun ShiftMasterListView(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
+                    }
+
+                    if (stations.size >= 2) {
+                        FilledTonalButton(
+                            onClick = onOpenMergeDialog,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = DarkSubCard,
+                                contentColor = ShiftLightBlue
+                            ),
+                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .height(32.dp)
+                                .testTag("merge_shifts_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.MergeType, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Gom ca", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
 
                     OutlinedButton(
@@ -1206,14 +1554,14 @@ fun ShiftMasterListView(
                     }
                     Spacer(modifier = Modifier.height(14.dp))
                     Text(
-                        "Chưa có ca làm việc nào",
+                        text = if (hiddenStationsCount > 0) "Tất cả ca làm đang nằm trong kho ẩn" else "Chưa có ca làm việc nào",
                         color = TextPrimary,
                         fontWeight = FontWeight.Bold,
                         fontSize = 16.sp
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        "Tạo ca làm riêng của bạn hoặc sử dụng Lập lịch AI",
+                        text = if (hiddenStationsCount > 0) "Mở Kho ca làm đã ẩn bên dưới để xem chi tiết hoặc kéo ra chạy" else "Tạo ca làm riêng của bạn hoặc sử dụng Lập lịch AI",
                         color = TextSecondary,
                         fontSize = 13.sp
                     )
@@ -1238,9 +1586,17 @@ fun ShiftMasterListView(
                             Text("Lập lịch AI", fontWeight = FontWeight.SemiBold)
                         }
                     }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    HiddenShiftsEntryButton(
+                        hiddenCount = hiddenStationsCount,
+                        onClick = onOpenHiddenShifts,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         } else {
+            var expandedStationIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
+
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 96.dp),
@@ -1248,6 +1604,11 @@ fun ShiftMasterListView(
             ) {
                 items(stations, key = { it.id }) { station ->
                     val isStationStarted = startedStationIds.contains(station.id)
+                    val isExpanded = expandedStationIds.contains(station.id)
+                    val chevronRotation by animateFloatAsState(
+                        targetValue = if (isExpanded) 180f else 0f,
+                        label = "main_shift_chevron_${station.id}"
+                    )
                     val stationTasks = remember(allShiftTasks, station.id) {
                         allShiftTasks.filter { it.stationId == station.id }.sortedBy { it.timeScheduled }
                     }
@@ -1260,186 +1621,214 @@ fun ShiftMasterListView(
                             "Bắt đầu: ${firstTask.timeScheduled}"
                         else -> "Chưa cài mốc giờ"
                     }
+                    val loudCount = stationTasks.count { it.hasLoudAlarm }
 
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onSelectStation(station) }
                             .testTag("station_card_${station.id}"),
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = if (isStationStarted) Color(0xFF1B2333) else DarkCard
+                            containerColor = DarkCard
                         ),
-                        border = when {
-                            isStationStarted -> BorderStroke(1.5.dp, Color(0xFFEF4444))
-                            else -> BorderStroke(1.dp, DarkBorder)
-                        }
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = when {
+                                isStationStarted -> ShiftBlue.copy(alpha = 0.7f)
+                                isExpanded -> ShiftLightBlue.copy(alpha = 0.45f)
+                                else -> DarkBorder
+                            }
+                        )
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(14.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
                         ) {
-                            // Hàng 1: Tên ca + Trạng thái Đang chạy / Số lượng việc
+                            // Header thu gọn mặc định (tối thiểu 48dp): Tên ca + mũi tên xoay
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable {
+                                        expandedStationIds = if (isExpanded) {
+                                            expandedStationIds - station.id
+                                        } else {
+                                            expandedStationIds + station.id
+                                        }
+                                    }
+                                    .testTag("station_toggle_${station.id}"),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                ) {
-                                    Text(
-                                        text = "${if (isStationStarted) "🔥 " else ""}${station.icon} ${station.name}",
-                                        fontSize = 17.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isStationStarted) Color(0xFFFCA5A5) else TextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                                Text(
+                                    text = "${if (isStationStarted) "🔥 " else ""}${station.icon} ${station.name}",
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 10.dp)
+                                )
 
-                                Spacer(modifier = Modifier.width(8.dp))
-
-                                if (isStationStarted) {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = Color(0xFF7F1D1D),
-                                        border = BorderStroke(1.dp, Color(0xFFEF4444))
-                                    ) {
-                                        Text(
-                                            text = "🔥 ĐANG CHẠY",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = Color(0xFFFECACA),
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                        )
-                                    }
-                                } else {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = Color(0xFF1E293B),
-                                        border = BorderStroke(1.dp, Color(0xFF334155))
-                                    ) {
-                                        Text(
-                                            text = "${stationTasks.size} việc",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = Color(0xFF94A3B8),
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                        )
-                                    }
-                                }
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = if (isExpanded) "Thu gọn ca" else "Mở rộng ca",
+                                    tint = ShiftLightBlue,
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .rotate(chevronRotation)
+                                )
                             }
 
-                            Spacer(modifier = Modifier.height(8.dp))
+                            AnimatedVisibility(visible = isExpanded) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    HorizontalDivider(
+                                        color = DarkBorder,
+                                        modifier = Modifier.padding(top = 6.dp, bottom = 10.dp)
+                                    )
 
-                            // Hàng 2: Thời gian hoạt động & nút Sửa
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        Icons.Default.Schedule,
-                                        contentDescription = null,
-                                        tint = ShiftLightBlue,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(5.dp))
-                                    Text(
-                                        text = timeSpan,
-                                        fontSize = 13.sp,
-                                        color = TextSecondary,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                    val loudCount = stationTasks.count { it.hasLoudAlarm }
-                                    if (loudCount > 0) {
-                                        Spacer(modifier = Modifier.width(10.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                    ) {
                                         Text(
-                                            text = "🔊 $loudCount chuông to",
+                                            text = "$timeSpan • ${stationTasks.size} công việc •",
+                                            fontSize = 12.sp,
+                                            color = TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (isStationStarted) "Đang hoạt động" else "Chưa chạy",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isStationStarted) Color(0xFF86EFAC) else TextSecondary,
+                                            maxLines = 1
+                                        )
+                                    }
+
+                                    if (loudCount > 0) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(
+                                            text = "🔊 $loudCount chuông báo to",
                                             fontSize = 12.sp,
                                             color = Color(0xFFFCA5A5)
                                         )
                                     }
-                                }
 
-                                Surface(
-                                    onClick = { onEditStation(station) },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = DarkSubCard,
-                                    border = BorderStroke(1.dp, DarkBorder),
-                                    contentColor = ShiftLightBlue
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Edit,
-                                            contentDescription = "Chỉnh sửa ca",
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(3.dp))
+                                    if (station.description.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(6.dp))
                                         Text(
-                                            text = "Sửa",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold
+                                            text = station.description,
+                                            fontSize = 12.sp,
+                                            color = TextSecondary.copy(alpha = 0.85f),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                }
-                            }
 
-                            Spacer(modifier = Modifier.height(10.dp))
-                            HorizontalDivider(color = DarkBorder.copy(alpha = 0.5f))
-                            Spacer(modifier = Modifier.height(10.dp))
+                                    Spacer(modifier = Modifier.height(12.dp))
 
-                            // Hàng 3: Các nút hành động chính
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                FilledTonalButton(
-                                    onClick = { onSelectStation(station) },
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = ShiftBlue.copy(alpha = 0.2f),
-                                        contentColor = ShiftLightBlue
-                                    ),
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier.height(34.dp)
-                                ) {
-                                    Text(
-                                        text = "Xem chi tiết việc",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Spacer(modifier = Modifier.width(5.dp))
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.ArrowForward,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                }
+                                    // Hàng nút 1: Chỉnh sửa | Ẩn ca
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { onEditStation(station) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, ShiftLightBlue.copy(alpha = 0.5f)),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = ShiftLightBlue),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 42.dp)
+                                                .minimumInteractiveComponentSize()
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Edit,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Text("Chỉnh sửa", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                        }
 
-                                Button(
-                                    onClick = { onStartOrEndShift(station) },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (isStationStarted) Color(0xFFDC2626) else StartShiftBtnBg,
-                                        contentColor = if (isStationStarted) Color.White else StartShiftBtnText
-                                    ),
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                    modifier = Modifier.height(34.dp)
-                                ) {
-                                    Text(
-                                        text = if (isStationStarted) "KẾT THÚC CA" else "BẮT ĐẦU CA",
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 12.sp
-                                    )
+                                        OutlinedButton(
+                                            onClick = { onHideStation(station) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, DarkBorder),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextSecondary),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 42.dp)
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("hide_station_${station.id}")
+                                        ) {
+                                            Icon(
+                                                Icons.Default.VisibilityOff,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Text("Ẩn ca", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(8.dp))
+
+                                    // Hàng nút 2: Bắt đầu/Kết thúc ca | Xem công việc →
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Button(
+                                            onClick = { onStartOrEndShift(station) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = if (isStationStarted) Color(0xFFDC2626) else ShiftBlue,
+                                                contentColor = Color.White
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 42.dp)
+                                                .minimumInteractiveComponentSize()
+                                        ) {
+                                            Text(
+                                                text = if (isStationStarted) "Kết thúc ca" else "▶ Bắt đầu ca",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                maxLines = 1
+                                            )
+                                        }
+
+                                        Button(
+                                            onClick = { onSelectStation(station) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = StartShiftBtnBg,
+                                                contentColor = StartShiftBtnText
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .weight(1.1f)
+                                                .heightIn(min = 42.dp)
+                                                .minimumInteractiveComponentSize()
+                                        ) {
+                                            Text(
+                                                text = "Xem công việc →",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1451,13 +1840,446 @@ fun ShiftMasterListView(
                         onClick = onAddNewStation,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 4.dp),
+                            .padding(vertical = 4.dp)
+                            .heightIn(min = 48.dp)
+                            .testTag("add_new_station_bottom_button"),
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.dp, DarkBorder)
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null, tint = ShiftLightBlue, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Thêm ca làm việc mới", color = TextPrimary, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                    }
+                }
+
+                item {
+                    HiddenShiftsEntryButton(
+                        hiddenCount = hiddenStationsCount,
+                        onClick = onOpenHiddenShifts,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp, bottom = 6.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun HiddenShiftsEntryButton(
+    hiddenCount: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = DarkCard,
+        border = BorderStroke(
+            1.dp,
+            if (hiddenCount > 0) ShiftLightBlue.copy(alpha = 0.45f) else DarkBorder
+        ),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .testTag("open_hidden_shifts_button")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    Icons.Default.VisibilityOff,
+                    contentDescription = "Ca làm đã ẩn",
+                    tint = if (hiddenCount > 0) ShiftLightBlue else TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column {
+                    Text(
+                        text = if (hiddenCount > 0) "Ca làm đã ẩn ($hiddenCount)" else "Ca làm đã ẩn",
+                        color = TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        text = if (hiddenCount > 0) "Xem chi tiết & kéo ca ra sử dụng khi cần" else "Chưa có ca nào được ẩn • Nhấn để quản lý",
+                        color = TextSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (hiddenCount > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = ShiftBlue.copy(alpha = 0.35f),
+                        border = BorderStroke(1.dp, ShiftLightBlue.copy(alpha = 0.5f))
+                    ) {
+                        Text(
+                            text = "$hiddenCount",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = ShiftLightBlue,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Icon(
+                    Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+// ==================================================
+// KHO CA LÀM ĐÃ ẨN (DANH SÁCH TÊN CA & KÉO RA SỬ DỤNG)
+// ==================================================
+@Composable
+fun HiddenShiftsListView(
+    hiddenStations: List<ShiftStation>,
+    allShiftTasks: List<ShiftTask>,
+    onBack: () -> Unit,
+    onSelectHiddenStation: (ShiftStation) -> Unit,
+    onUnhideOnly: (ShiftStation) -> Unit,
+    onUnhideAndStart: (ShiftStation) -> Unit,
+    onEditStation: (ShiftStation) -> Unit,
+    onAddNewHiddenStation: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier) {
+        Surface(
+            color = DarkCard,
+            border = BorderStroke(1.dp, DarkBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("hidden_shifts_back_button")
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Quay lại danh sách ca",
+                        tint = TextPrimary
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(6.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Ca làm đã ẩn (${hiddenStations.size})",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "Chạm vào tên ca để xem chi tiết việc hoặc kéo ra sử dụng",
+                        fontSize = 11.sp,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onAddNewHiddenStation,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, DarkBorder),
+                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
+                    modifier = Modifier.height(34.dp)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, tint = ShiftLightBlue, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text("Thêm", fontSize = 11.sp, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        if (hiddenStations.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = DarkSubCard,
+                        border = BorderStroke(1.dp, DarkBorder),
+                        modifier = Modifier.size(64.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Default.VisibilityOff,
+                                contentDescription = null,
+                                tint = TextSecondary,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = "Kho ca làm đã ẩn đang trống",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Bạn có thể nhấn 'Ẩn ca' trên một ca làm hoặc chọn 'Lưu vào kho ẩn' khi tạo ca mới / lập lịch AI.",
+                        fontSize = 13.sp,
+                        color = TextSecondary
+                    )
+                    Spacer(modifier = Modifier.height(18.dp))
+                    Button(
+                        onClick = onAddNewHiddenStation,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = ShiftBlue)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Tạo ca mới vào kho ẩn", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        } else {
+            var expandedHiddenIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(hiddenStations, key = { it.id }) { station ->
+                    val isExpanded = expandedHiddenIds.contains(station.id)
+                    val chevronRotation by animateFloatAsState(
+                        targetValue = if (isExpanded) 180f else 0f,
+                        label = "hidden_shift_chevron_${station.id}"
+                    )
+                    val stationTasks = remember(allShiftTasks, station.id) {
+                        allShiftTasks.filter { it.stationId == station.id }.sortedBy { it.timeScheduled }
+                    }
+                    val firstTask = stationTasks.firstOrNull()
+                    val lastTask = stationTasks.lastOrNull()
+                    val timeSpan = when {
+                        firstTask != null && lastTask != null && firstTask != lastTask ->
+                            "${firstTask.timeScheduled} → ${lastTask.timeScheduled}"
+                        firstTask != null ->
+                            "Bắt đầu: ${firstTask.timeScheduled}"
+                        else -> "Chưa có mốc giờ"
+                    }
+                    val loudCount = stationTasks.count { it.hasLoudAlarm }
+
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("hidden_station_card_${station.id}"),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = DarkCard),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isExpanded) ShiftLightBlue.copy(alpha = 0.45f) else DarkBorder
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
+                            // Header thu gọn mặc định (tối thiểu 48dp): Tên ca + mũi tên xoay
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable {
+                                        expandedHiddenIds = if (isExpanded) {
+                                            expandedHiddenIds - station.id
+                                        } else {
+                                            expandedHiddenIds + station.id
+                                        }
+                                    }
+                                    .testTag("hidden_station_toggle_${station.id}"),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${station.icon} ${station.name}",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 10.dp)
+                                )
+
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = if (isExpanded) "Thu gọn ca đã ẩn" else "Mở rộng ca đã ẩn",
+                                    tint = ShiftLightBlue,
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .rotate(chevronRotation)
+                                )
+                            }
+
+                            AnimatedVisibility(visible = isExpanded) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    HorizontalDivider(
+                                        color = DarkBorder,
+                                        modifier = Modifier.padding(top = 6.dp, bottom = 10.dp)
+                                    )
+
+                                    Text(
+                                        text = "$timeSpan • ${stationTasks.size} công việc • 📦 Đang ẩn",
+                                        fontSize = 12.sp,
+                                        color = TextSecondary
+                                    )
+
+                                    if (station.description.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(
+                                            text = station.description,
+                                            fontSize = 12.sp,
+                                            color = TextSecondary.copy(alpha = 0.85f),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "🔊 $loudCount chuông báo to",
+                                        fontSize = 12.sp,
+                                        color = if (loudCount > 0) Color(0xFFFCA5A5) else TextSecondary
+                                    )
+
+                                    Spacer(modifier = Modifier.height(7.dp))
+                                    Text(
+                                        text = "Các thao tác của ca làm:",
+                                        fontSize = 11.sp,
+                                        color = ShiftLightBlue,
+                                        fontWeight = FontWeight.Medium
+                                    )
+
+                                    Spacer(modifier = Modifier.height(10.dp))
+
+                                    // Hàng nút 1: Sửa | Hiện ra
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { onEditStation(station) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, ShiftLightBlue.copy(alpha = 0.5f)),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = ShiftLightBlue),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 42.dp)
+                                                .minimumInteractiveComponentSize()
+                                        ) {
+                                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Text("Sửa", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                        }
+
+                                        OutlinedButton(
+                                            onClick = { onUnhideOnly(station) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, ShiftLightBlue.copy(alpha = 0.5f)),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = ShiftLightBlue),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 42.dp)
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("unhide_station_${station.id}")
+                                        ) {
+                                            Text("Hiện ra", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(8.dp))
+
+                                    // Hàng nút 2: Hiện & Bắt đầu ca | Xem công việc →
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Button(
+                                            onClick = { onUnhideAndStart(station) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = StartShiftBtnBg,
+                                                contentColor = StartShiftBtnText
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .weight(1.25f)
+                                                .heightIn(min = 42.dp)
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("unhide_and_start_station_${station.id}")
+                                        ) {
+                                            Text(
+                                                "▶ Hiện & Bắt đầu ca",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+
+                                        OutlinedButton(
+                                            onClick = { onSelectHiddenStation(station) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, ShiftLightBlue.copy(alpha = 0.5f)),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = ShiftLightBlue),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 42.dp)
+                                                .minimumInteractiveComponentSize()
+                                        ) {
+                                            Text(
+                                                "Xem công việc →",
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1658,6 +2480,22 @@ fun ShiftTaskItemRow(
                             },
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
+                    }
+
+                    if (task.activeDaysOfWeek.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = Color(0xFF1E3A8A).copy(alpha = 0.4f),
+                            border = BorderStroke(1.dp, Color(0xFF60A5FA).copy(alpha = 0.5f))
+                        ) {
+                            Text(
+                                text = "📅 ${com.example.utils.ShiftAlarmHelper.formatActiveDaysLabel(task.activeDaysOfWeek)}",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF93C5FD),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                            )
+                        }
                     }
 
                     if (task.isHidden) {
@@ -1875,14 +2713,16 @@ fun ShiftTaskItemRow(
 @Composable
 fun AddStationDialog(
     station: ShiftStation? = null,
+    defaultSaveToHidden: Boolean = station?.let { !it.isActive } ?: false,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, String) -> Unit,
+    onSave: (String, String, String, String, Boolean) -> Unit,
     onDelete: (() -> Unit)? = null
 ) {
     var name by remember { mutableStateOf(station?.name ?: "") }
     var icon by remember { mutableStateOf(station?.icon ?: "🏭") }
     var desc by remember { mutableStateOf(station?.description ?: "") }
     var qr by remember { mutableStateOf(station?.qrCode ?: "") }
+    var saveToHidden by remember(station, defaultSaveToHidden) { mutableStateOf(defaultSaveToHidden) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     val iconOptions = listOf("🏭", "🔧", "📦", "🧹", "📋", "⚡", "⚙️", "🚚")
@@ -1956,6 +2796,56 @@ fun AddStationDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Surface(
+                    onClick = { saveToHidden = !saveToHidden },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (saveToHidden) Color(0xFF1E293B) else DarkSubCard,
+                    border = BorderStroke(1.dp, if (saveToHidden) ShiftLightBlue.copy(alpha = 0.6f) else DarkBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("station_save_to_hidden_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                Icons.Default.VisibilityOff,
+                                contentDescription = null,
+                                tint = if (saveToHidden) ShiftLightBlue else TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = "Lưu vào kho ẩn",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = if (saveToHidden) "Chưa hiển thị ở màn hình chính • Tắt chuông" else "Hiển thị ngay ở danh sách Ca làm chính",
+                                    fontSize = 11.sp,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = saveToHidden,
+                            onCheckedChange = { saveToHidden = it }
+                        )
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(16.dp))
 
                 Row(
@@ -1982,7 +2872,7 @@ fun AddStationDialog(
                         Button(
                             onClick = {
                                 if (name.isNotBlank()) {
-                                    onSave(name.trim(), icon, desc.trim(), qr.trim())
+                                    onSave(name.trim(), icon, desc.trim(), qr.trim(), saveToHidden)
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = ShiftBlue)
@@ -2003,7 +2893,7 @@ fun AddShiftTaskDialog(
     task: ShiftTask?,
     viewModel: NotesViewModel,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, String, Boolean, Boolean, Boolean, String, String, String) -> Unit
+    onSave: (String, String, String, String, Boolean, Boolean, Boolean, String, String, String, String) -> Unit
 ) {
     val context = LocalContext.current
     var time by remember(task?.id) { mutableStateOf(task?.timeScheduled ?: "08:00") }
@@ -2012,6 +2902,9 @@ fun AddShiftTaskDialog(
     var priority by remember(task?.id) { mutableStateOf(task?.priority ?: "Bình thường") }
     var hasLoudAlarm by remember(task?.id) { mutableStateOf(task?.hasLoudAlarm ?: false) }
     var isHidden by remember(task?.id) { mutableStateOf(task?.isHidden ?: false) }
+    var selectedDays by remember(task?.id) {
+        mutableStateOf(com.example.utils.ShiftAlarmHelper.parseActiveDays(task?.activeDaysOfWeek ?: ""))
+    }
 
     // Tác vụ tự động hóa
     var actionType by remember(task?.id) { mutableStateOf(task?.actionType ?: "") }
@@ -2601,6 +3494,50 @@ fun AddShiftTaskDialog(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
+                // Chọn thứ trong tuần được phép phát thông báo
+                Text(
+                    "📅 Thứ được phát thông báo khi ca đang chạy:",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = ShiftLightBlue
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedDays.isEmpty(),
+                        onClick = { selectedDays = emptySet() },
+                        label = { Text("Mỗi ngày", fontSize = 11.sp) },
+                        modifier = Modifier.testTag("task_days_every_day_chip")
+                    )
+                    (1..7).forEach { dayIso ->
+                        val isDaySelected = selectedDays.contains(dayIso)
+                        FilterChip(
+                            selected = isDaySelected,
+                            onClick = {
+                                val updated = if (isDaySelected) selectedDays - dayIso else selectedDays + dayIso
+                                selectedDays = if (updated.size >= 7) emptySet() else updated
+                            },
+                            label = { Text(com.example.utils.ShiftAlarmHelper.dayShortLabel(dayIso), fontSize = 11.sp) },
+                            modifier = Modifier.testTag("task_day_chip_$dayIso")
+                        )
+                    }
+                }
+                Text(
+                    text = if (selectedDays.isEmpty()) {
+                        "Phát thông báo vào tất cả các ngày trong tuần khi ca bắt đầu."
+                    } else {
+                        "Chỉ phát thông báo vào: ${com.example.utils.ShiftAlarmHelper.formatActiveDaysLabel(com.example.utils.ShiftAlarmHelper.formatActiveDays(selectedDays))}. Các thứ khác sẽ không báo."
+                    },
+                    fontSize = 10.sp,
+                    color = if (selectedDays.isEmpty()) TextSecondary else Color(0xFF93C5FD)
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
                 // Trạng thái Ẩn / Hiện thông báo
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -2691,7 +3628,8 @@ fun AddShiftTaskDialog(
                     Button(
                         onClick = {
                             if (title.isNotBlank()) {
-                                onSave(time.trim(), title.trim(), instruction.trim(), priority, false, hasLoudAlarm, isHidden, actionType, targetPackageName, targetAppName)
+                                val formattedDays = com.example.utils.ShiftAlarmHelper.formatActiveDays(selectedDays)
+                                onSave(time.trim(), title.trim(), instruction.trim(), priority, false, hasLoudAlarm, isHidden, actionType, targetPackageName, targetAppName, formattedDays)
                             } else {
                                 Toast.makeText(context, "Vui lòng nhập tên công việc!", Toast.LENGTH_SHORT).show()
                             }
