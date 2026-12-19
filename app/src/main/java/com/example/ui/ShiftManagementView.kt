@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -35,6 +36,8 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1634,7 +1637,7 @@ fun ShiftMasterListView(
                         border = BorderStroke(
                             width = 1.dp,
                             color = when {
-                                isStationStarted -> ShiftBlue.copy(alpha = 0.7f)
+                                isStationStarted -> Color(0xFFEF4444).copy(alpha = 0.65f)
                                 isExpanded -> ShiftLightBlue.copy(alpha = 0.45f)
                                 else -> DarkBorder
                             }
@@ -1673,14 +1676,42 @@ fun ShiftMasterListView(
                                         .padding(end = 10.dp)
                                 )
 
-                                Icon(
-                                    imageVector = Icons.Default.KeyboardArrowDown,
-                                    contentDescription = if (isExpanded) "Thu gọn ca" else "Mở rộng ca",
-                                    tint = ShiftLightBlue,
-                                    modifier = Modifier
-                                        .size(26.dp)
-                                        .rotate(chevronRotation)
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    if (isStationStarted) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .background(
+                                                    color = Color(0xFFEF4444).copy(alpha = 0.24f),
+                                                    shape = CircleShape
+                                                )
+                                                .semantics { contentDescription = "Ca đang chạy" }
+                                                .testTag("station_running_dot_${station.id}"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(9.dp)
+                                                    .background(
+                                                        color = Color(0xFFEF4444),
+                                                        shape = CircleShape
+                                                    )
+                                            )
+                                        }
+                                    }
+
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                        contentDescription = if (isExpanded) "Thu gọn ca" else "Mở rộng ca",
+                                        tint = ShiftLightBlue,
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .rotate(chevronRotation)
+                                    )
+                                }
                             }
 
                             AnimatedVisibility(visible = isExpanded) {
